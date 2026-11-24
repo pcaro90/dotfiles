@@ -1,22 +1,24 @@
 /**
  * /btw — side chat about the main session that reuses its prompt cache.
  *
- * Every main provider request is captured byte-for-byte in `before_provider_request`. A BTW
- * request replays that payload unchanged and only appends: the main turns finished after it,
- * the BTW thread so far and the new "[BTW]" question. The appended messages are converted on
- * their own, which matches converting the whole transcript. System prompt, tool declarations,
- * reasoning settings and session id stay identical, so the provider reuses the main cache (and,
- * on the next question, the previous BTW request). While the main run is busy, its in-flight
- * request is the prefix. Requests go over SSE so a Codex WebSocket continuation of the main
- * session is left alone. Tools stay declared but never run: a tool call gets an error result
- * and the model is asked again, at most MAX_ROUNDS times.
+ * A BTW request is the main session's model context rebuilt from the session (the same
+ * compaction-aware projection Pi sends, including its system messages with the prompt and tool
+ * declarations) followed by the BTW thread so far and the new "[BTW]" question. It goes through
+ * the provider like any request, so it works with every provider, and since the prefix is the
+ * one the main session just sent, the provider reuses the main cache (and, on the next
+ * question, the previous BTW request). While the main run is busy, an assistant turn whose tool
+ * calls have no results yet is left out. Requests go over SSE with the main session id, so a
+ * Codex WebSocket continuation of the main session is left alone. Tools stay declared but never
+ * run: a tool call gets an error result and the model is asked again, at most MAX_ROUNDS times.
+ *
+ * Request-time `context` hooks are not replayed. The only one that changes the prefix here is
+ * Environment's docs filter (SSH sessions), mirrored from its state entry; a new hook that edits
+ * the system prompt or history must be mirrored too, or BTW misses the cache from that point on.
  *
  * `/btw` opens the side chat, `/btw <question>` asks right away. Esc closes it; with a thread
  * it offers to keep it, inject a summary into the main chat (summarized as one more cached BTW
  * turn) or discard it; `/btw inject` and `/btw reset` do the same without the overlay. The
  * thread is stored with `appendEntry`, outside the model context.
- * Needs one main request in this process first: after a restart or /reload there is nothing to
- * replay, and a request from a different model or another /tree branch cannot reuse the cache.
  *
  * BTW prompts: `/btw /<name> [args]` (also typed in the overlay) expands `<agentDir>/btw-prompts/<name>.md`,
  * which uses the prompt template format (frontmatter `description`/`argument-hint`, `$1`, `$@`,
@@ -28,64 +30,61 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { convertToLlm, getAgentDir, getMarkdownTheme, parseFrontmatter, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage, Message, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, SystemMessage, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { Container, Input, Key, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type AutocompleteItem, type Focusable, type KeybindingsManager, type TUI } from "@earendil-works/pi-tui";
 
 const ENTRY_TYPE = "btw-thread-entry";
 const RESET_TYPE = "btw-thread-reset";
 const FIRST_PREFIX = "[BTW] Side question from the user. BTW is a separate side channel: the main agent keeps working on its task independently, and these messages neither pause nor change it. Answer directly from the conversation so far. Do not call tools and do not continue the main task.\n\n";
 const NEXT_PREFIX = "[BTW] ";
-const BUSY_NOTE = "(The main agent is working on the latest request right now; its in-progress output is not visible here.)\n\n";
+const BUSY_NOTE = "(The main agent is working on the latest request right now; its current step is not visible here.)\n\n";
 const SUMMARY_PROMPT = "[BTW] Summarize this side conversation for handoff into the main conversation. Keep key decisions, findings, risks and next actions. Output only the summary.";
 const NO_TOOLS = "Tools are not available in BTW mode. Answer from the conversation so far, without calling tools.";
 const MAX_ROUNDS = 3;
-const CACHE_TTL_S = 300;
+/** Environment's state entry (environment/state.ts STATE_ENTRY). */
+const ENVIRONMENT_STATE = "environment-state";
 const KEEP = "Keep side thread";
 const INJECT = "Inject summary into main chat";
 const DISCARD = "Discard side thread";
 
-type Payload = Record<string, unknown>;
-type Captured = { payload: Payload; leafId: string | null; provider: string; modelId: string; at: number };
 export type BtwTurn = { question: string; answer: string; messages: Message[]; usage: Usage; provider: string; model: string; timestamp: number };
 type Pending = { question: string; answer: string; tools: string[]; error?: string };
 
 /**
- * The transcript array of an OpenAI completions or Anthropic messages (`messages`) or an OpenAI
- * responses/Codex (`input`) payload. On Anthropic the splice keeps the main request's cache_control
- * breakpoint and adds one on the BTW message: four in all, the API maximum.
+ * Drops a trailing assistant turn whose tool calls do not all have results yet (the main run is
+ * executing them), and everything after it. A request cannot carry unanswered tool calls.
  */
-export function itemsKey(payload: Payload): "messages" | "input" | undefined {
-	return Array.isArray(payload.messages) ? "messages" : Array.isArray(payload.input) ? "input" : undefined;
-}
-
-/**
- * Messages finished after the captured request, up to the first assistant turn with tool calls
- * (its results would be missing or belong to a request that was never captured). Undefined when
- * the captured request is not on the current branch.
- */
-export function tailMessages(branch: SessionEntry[], leafId: string | null): Message[] | undefined {
-	const start = leafId === null ? 0 : branch.findIndex((entry) => entry.id === leafId) + 1;
-	if (start === 0 && leafId !== null) return undefined;
-	const tail: Message[] = [];
-	for (const entry of branch.slice(start)) {
-		if (entry.type !== "message") continue;
-		const [message] = convertToLlm([entry.message]);
-		if (!message) continue;
-		if (message.role === "assistant" && message.content.some((part) => part.type === "toolCall")) break;
-		tail.push(message);
+export function trimIncompleteTurn(messages: Message[]): Message[] {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i]!;
+		if (message.role !== "assistant") continue;
+		const answered = new Set(messages.slice(i + 1).flatMap((m) => (m.role === "toolResult" ? [m.toolCallId] : [])));
+		const complete = message.content.every((part) => part.type !== "toolCall" || answered.has(part.id));
+		return complete ? messages : messages.slice(0, i);
 	}
-	return tail;
+	return messages;
 }
 
-/** The captured payload with the new transcript items of `tailPayload` appended; nothing else changes. */
-export function splicePayload(captured: Payload, tailPayload: Payload): Payload {
-	const key = itemsKey(captured);
-	const tailKey = itemsKey(tailPayload);
-	if (!key || key !== tailKey) throw new Error("Payload shapes differ; cannot splice.");
-	const added = (tailPayload[tailKey] as { role?: string }[]).filter((item) => item.role !== "system" && item.role !== "developer");
-	const spliced: Payload = { ...structuredClone(captured), [key]: [...(captured[key] as unknown[]), ...added] };
-	delete spliced.previous_response_id;
-	return spliced;
+/** Whether Environment drops Pi's docs prompt section from this branch's requests (its `context_with_system` hook). */
+export function omitsDocs(branch: SessionEntry[]): boolean {
+	const entry = branch.findLast((e) => e.type === "custom" && e.customType === ENVIRONMENT_STATE);
+	return entry?.type === "custom" && (entry.data as { omitDocs?: unknown } | undefined)?.omitDocs === true;
+}
+
+/** Environment's docs filter (environment/index.ts `withoutDocs`), applied the same way. */
+export function withoutDocs(messages: Message[]): Message[] {
+	return messages.map((message) => {
+		if (message.role !== "system" || !message.sections || !("docs" in message.sections)) return message;
+		const sections: SystemMessage["sections"] = { ...message.sections };
+		delete sections!.docs;
+		return { ...message, sections };
+	});
+}
+
+/** The model context the main session sends from the current leaf, ready to append BTW messages to. */
+export function mainContext(sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch" | "buildSessionProjection">): Message[] {
+	const messages = trimIncompleteTurn(convertToLlm(sessionManager.buildSessionProjection().messages));
+	return omitsDocs(sessionManager.getBranch()) ? withoutDocs(messages) : messages;
 }
 
 export type BtwPrompt = { name: string; description: string; argumentHint?: string; content: string; path: string };
@@ -314,8 +313,6 @@ class BtwOverlay extends Container implements Focusable {
 }
 
 export default function btw(pi: ExtensionAPI) {
-	let captured: Captured | undefined;
-	let capturedJson = "";
 	let thread: BtwTurn[] = [];
 	let pending: Pending | undefined;
 	let status = "Ready";
@@ -341,19 +338,6 @@ export default function btw(pi: ExtensionAPI) {
 		else if (level !== "info") console.error(message);
 	};
 
-	pi.on("before_provider_request", (event, ctx) => {
-		const payload = event.payload as Payload;
-		if (!ctx.model || !payload || typeof payload !== "object" || !itemsKey(payload)) return;
-		const json = JSON.stringify(payload);
-		// A cache-warming refresh resends the same request later: keep the leaf it was built from.
-		if (captured && json === capturedJson) {
-			captured.at = Date.now();
-			return;
-		}
-		capturedJson = json;
-		captured = { payload: structuredClone(payload), leafId: ctx.sessionManager.getLeafId(), provider: ctx.model.provider, modelId: ctx.model.id, at: Date.now() };
-	});
-
 	function markdown(text: string, width: number): string[] {
 		try {
 			return new Markdown(text, 0, 0, mdTheme).render(width);
@@ -378,17 +362,11 @@ export default function btw(pi: ExtensionAPI) {
 		return lines;
 	}
 
-	/** Ask one BTW question (or the handoff summary) on top of the captured main request. */
+	/** Ask one BTW question (or the handoff summary) on top of the main session's context. */
 	async function ask(ctx: ExtensionContext, text: string, signal: AbortSignal): Promise<{ messages: Message[]; answer: string; usage: Usage }> {
 		const model = ctx.model;
 		if (!model) throw new Error("No active model.");
-		const base = captured;
-		if (!base) throw new Error("Nothing to replay yet: send a message in the main chat first (needed after a restart or /reload).");
-		if (base.provider !== model.provider || base.modelId !== model.id) throw new Error(`The last main request used ${base.provider}/${base.modelId}; ${model.provider}/${model.id} cannot reuse its cache. Send a main message first.`);
-		// While the main run is busy, its in-flight request is exactly the cached prefix.
-		const tail = ctx.isIdle() ? tailMessages(ctx.sessionManager.getBranch(), base.leafId) : [];
-		if (!tail) throw new Error("The last main request is on another branch (after /tree). Send a main message first.");
-		const history = [...tail, ...thread.flatMap((turn) => turn.messages)];
+		const history = [...mainContext(ctx.sessionManager), ...thread.flatMap((turn) => turn.messages)];
 		const messages: Message[] = [{ role: "user", content: text, timestamp: Date.now() }];
 		const usage = emptyUsage();
 		const level = pi.getThinkingLevel();
@@ -398,7 +376,6 @@ export default function btw(pi: ExtensionAPI) {
 				reasoning: level === "off" ? undefined : (level as never),
 				transport: "sse",
 				signal,
-				onPayload: (payload) => splicePayload(base.payload, payload as Payload),
 			});
 			for await (const event of stream) {
 				if (pending && "partial" in event && event.partial) {
@@ -421,17 +398,12 @@ export default function btw(pi: ExtensionAPI) {
 		}
 	}
 
-	function cacheWarning(): string {
-		const age = captured ? Math.round((Date.now() - captured.at) / 1000) : 0;
-		return age > CACHE_TTL_S ? ` · main request ${Math.round(age / 60)} min old: the cache may have expired` : "";
-	}
-
 	/** `question` is what the user typed (shown in the thread); `prompt` is what the model gets (a BTW prompt expanded). */
 	async function runQuestion(ctx: ExtensionContext, question: string, prompt: string): Promise<void> {
 		if (pending && !pending.error) return notify(ctx, "BTW is still answering the previous question.", "warning");
 		pending = { question, answer: "", tools: [] };
 		abort = new AbortController();
-		setStatus(`Asking ${ctx.model?.id ?? ""}…${cacheWarning()}`);
+		setStatus(`Asking ${ctx.model?.id ?? ""}…`);
 		try {
 			const text = (thread.length ? NEXT_PREFIX : FIRST_PREFIX) + (ctx.isIdle() ? "" : BUSY_NOTE) + prompt;
 			const result = await ask(ctx, text, abort.signal);
@@ -559,11 +531,7 @@ export default function btw(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_start", (_event, ctx) => {
-		captured = undefined;
-		capturedJson = "";
-		restoreThread(ctx);
-	});
+	pi.on("session_start", (_event, ctx) => restoreThread(ctx));
 	pi.on("session_tree", (_event, ctx) => restoreThread(ctx));
 	pi.on("session_shutdown", () => {
 		abort?.abort();
