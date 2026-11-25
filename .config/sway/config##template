@@ -128,7 +128,7 @@
     bindsym $mod+backslash exec thunar
 
 ## Clipboard menu
-    bindsym $mod+p exec bash -c 'cliphist list | rofi -dmenu -disable-history | cliphist decode | wl-copy'
+    bindsym $mod+p exec bash -c 'cliphist list | rofi -dmenu -i -disable-history | cliphist decode | wl-copy'
 
 ## Handy PTT
     bindsym --no-repeat XF86Mail exec pkill -USR2 -x handy
