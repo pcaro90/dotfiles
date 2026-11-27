@@ -19,7 +19,8 @@ return {
         jsonc = { "prettier", stop_on_first = true, timeout_ms = 500 },
         -- jsonl: prettier does not support jsonl
         lua = { "stylua" },
-        markdown = { "prettier" },
+        -- injected first: conform bug when it runs after a formatter that changes line count
+        markdown = { "injected", "prettier" },
         nim = { "nph" },
         python = { "ruff_format", "ruff_organize_imports", timeout_ms = 500 },
         rust = { "rustfmt", timeout_ms = 500, lsp_format = "prefer" },
