@@ -76,10 +76,10 @@ describe("non-destructive profile refresh", () => {
 		let state = initialState(project, ["/old/profile"]);
 		state = applyResource(state, { type: "path", path: alias, access: "ro" });
 		state = applyResource(state, { type: "path", path: tools, access: "rw" });
-		state = { ...state, sshAgent: true, docker: true, mcpServers: ["docs"] };
+		state = { ...state, sshAgent: true, gitConfig: true, docker: true, mcpServers: ["docs"] };
 		const refreshed = refreshReadProfile(state, ["/new/profile"]);
 		expect(refreshed.readPaths).toEqual(["/new/profile", reference]); expect(refreshed.writePaths).toEqual(state.writePaths);
-		expect(refreshed.pathAliases).toEqual(state.pathAliases); expect(refreshed.sshAgent).toBe(true); expect(refreshed.docker).toBe(true); expect(refreshed.mcpServers).toEqual(["docs"]);
+		expect(refreshed.pathAliases).toEqual(state.pathAliases); expect(refreshed.sshAgent).toBe(true); expect(refreshed.gitConfig).toBe(true); expect(refreshed.docker).toBe(true); expect(refreshed.mcpServers).toEqual(["docs"]);
 		expect(state.readPaths).toContain("/old/profile"); expect(decodeState(refreshed)).toEqual(refreshed);
 	});
 	test("explicit grants survive being temporarily covered by a broader profile root", () => {

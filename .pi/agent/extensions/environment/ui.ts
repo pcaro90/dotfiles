@@ -14,6 +14,7 @@ export function resources(state: EnvironmentState): Resource[] {
 		...state.readPaths.map((path): Resource => ({ type: "path", path, access: "ro" })),
 		...state.writePaths.map((path): Resource => ({ type: "path", path, access: "rw" })),
 		...(state.sshAgent ? [{ type: "ssh_agent" } as const] : []),
+		...(state.gitConfig ? [{ type: "git_config" } as const] : []),
 		...(state.docker ? [{ type: "docker" } as const] : []),
 		...state.mcpServers.map((server): Resource => ({ type: "mcp", server })),
 	];
@@ -29,7 +30,7 @@ export async function resourcePanel(controls: Controls, ctx: ExtensionContext): 
 	if (index >= 0 && await ctx.ui.confirm("Remove grant?", `${describeResource(rows[index])}\nBroader grants, if any, still apply.`)) await controls.grant([rows[index]], false, ctx);
 }
 export async function chooseGrant(controls: Controls, ctx: ExtensionContext): Promise<void> {
-	const choice = await ctx.ui.select("Grant a bubble resource for this session", ["Path: read only", "Path: read/write", "Personal SSH agent", "Docker daemon", "External MCP server"]);
+	const choice = await ctx.ui.select("Grant a bubble resource for this session", ["Path: read only", "Path: read/write", "Personal SSH agent", "Git configuration", "Docker daemon", "External MCP server"]);
 	if (!choice) return;
 	let resource: Resource;
 	if (choice.startsWith("Path:")) {
@@ -37,13 +38,14 @@ export async function chooseGrant(controls: Controls, ctx: ExtensionContext): Pr
 		if (!path?.trim()) return;
 		resource = { type: "path", path: path.trim(), access: choice === "Path: read only" ? "ro" : "rw" };
 	} else if (choice === "Personal SSH agent") resource = { type: "ssh_agent" };
+	else if (choice === "Git configuration") resource = { type: "git_config" };
 	else if (choice === "Docker daemon") resource = { type: "docker" };
 	else {
 		const server = await ctx.ui.input("MCP server name", "Exact configured server name");
 		if (!server?.trim()) return;
 		resource = { type: "mcp", server: server.trim() };
 	}
-	if (await ctx.ui.confirm("Grant access?", `${describeResource(resource)}\nApplies to new bubble executions; SSH agent, Docker and external MCP access are all-or-nothing.`)) await controls.grant([resource], true, ctx);
+	if (await ctx.ui.confirm("Grant access?", `${describeResource(resource)}\nApplies to new bubble executions; capability grants are all-or-nothing.`)) await controls.grant([resource], true, ctx);
 }
 export async function skillsPanel(controls: Controls, ctx: ExtensionContext): Promise<void> {
 	while (true) {

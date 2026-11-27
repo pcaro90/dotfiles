@@ -20,6 +20,7 @@ import { renderEnvironmentMessage } from "./presentation.js";
 const ResourceSchema = Type.Union([
 	Type.Object({ type: Type.Literal("path"), path: Type.String({ minLength: 1 }), access: Type.Union([Type.Literal("ro"), Type.Literal("rw")]) }),
 	Type.Object({ type: Type.Literal("ssh_agent") }),
+	Type.Object({ type: Type.Literal("git_config") }),
 	Type.Object({ type: Type.Literal("docker") }),
 	Type.Object({ type: Type.Literal("mcp"), server: Type.String({ minLength: 1, pattern: "^[A-Za-z0-9_-]+$" }) }),
 ]);
@@ -200,8 +201,8 @@ export default function environment(pi: ExtensionAPI): void {
 			catch (error) { if (requestedGeneration === generation) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
 		},
 	});
-	for (const [key, type, flag] of [["ctrl+1", "ssh_agent", "sshAgent"], ["ctrl+2", "docker", "docker"]] as const) {
-		shortcut(key, `Toggle bubble ${type === "ssh_agent" ? "SSH agent (🔑)" : "Docker (🐳)"} access`, async (ctx) => {
+	for (const [key, type, flag, label] of [["ctrl+1", "ssh_agent", "sshAgent", "SSH agent (🔑)"], ["ctrl+2", "git_config", "gitConfig", "Git configuration (🔀)"], ["ctrl+3", "docker", "docker", "Docker (🐳)"]] as const) {
+		shortcut(key, `Toggle bubble ${label} access`, async (ctx) => {
 			if (state.mode !== "bubble") { ctx.ui.notify("Capability shortcuts apply only in bubble mode; use /env bubble first.", "info"); return; }
 			await controls.grant([{ type }], !state[flag], ctx);
 		});
@@ -247,7 +248,7 @@ export default function environment(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "request_access", label: "Request access", exposure: "model-only",
-		description: "Ask the user to grant local bubble resources for this session: RO/RW paths, personal SSH agent (also RO ~/.ssh/config and ~/.ssh/known_hosts when present), Docker, or an external MCP server. Does not change execution mode or retry commands. Existing executions are unaffected.",
+		description: "Ask the user to grant local bubble resources for this session: RO/RW paths, personal SSH agent (also RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub), Git configuration (RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm, including gt tokens and TLS material but not the yadm repository), Docker, or an external MCP server. Optional paths are skipped when absent. Does not change execution mode or retry commands. Existing executions are unaffected.",
 		parameters: Type.Object({ resources: Type.Array(ResourceSchema, { minItems: 1, maxItems: 20 }), reason: Type.String({ minLength: 1 }) }),
 		async execute(_id, params, signal, _update, ctx) {
 			const requestGeneration = generation;
@@ -311,9 +312,10 @@ export default function environment(pi: ExtensionAPI): void {
 					let resource: Resource;
 					if (kind === "ro" || kind === "rw") { if (!value.length) throw new Error("Specify a path."); resource = { type: "path", path: value.join(" "), access: kind }; }
 					else if (kind === "ssh-agent") resource = { type: "ssh_agent" };
+					else if (kind === "git-config") resource = { type: "git_config" };
 					else if (kind === "docker") resource = { type: "docker" };
 					else if (kind === "mcp" && value.length === 1) resource = { type: "mcp", server: value[0] };
-					else throw new Error("Usage: /env allow|revoke ro|rw PATH | ssh-agent | docker | mcp SERVER");
+					else throw new Error("Usage: /env allow|revoke ro|rw PATH | ssh-agent | git-config | docker | mcp SERVER");
 					await controls.grant([resource], action === "allow", ctx);
 				} else throw new Error("Usage: /env [status|bubble|direct|ssh HOST[:PATH]|resources|allow|revoke|skills|refresh|reset]");
 			} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }

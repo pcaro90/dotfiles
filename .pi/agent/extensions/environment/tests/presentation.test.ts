@@ -18,12 +18,14 @@ describe("compact Environment presentation", () => {
 		expect(footerStatus({ ...state, mode: "ssh", remote: { host: "moriapulsar", cwd: "/root", home: "/root" } })).toBe("🌐 moriapulsar:/root");
 		expect(footerStatus(state, false)).toBe("⛔ /env");
 	});
-	test("bubble footer shows current SSH/Docker grants, not historical grant events", () => {
+	test("bubble footer shows independent SSH/Git configuration/Docker grants, not historical events", () => {
 		const state = initialState(root);
 		expect(footerStatus({ ...state, sshAgent: true })).toBe("🫧 🔑");
+		expect(footerStatus({ ...state, gitConfig: true })).toBe("🫧 🔀");
 		expect(footerStatus({ ...state, docker: true })).toBe("🫧 🐳");
 		const both = { ...state, sshAgent: true, docker: true };
 		expect(footerStatus(both)).toBe("🫧 🔑 🐳"); expect(footerStatus(both, false)).toBe("⛔ /env");
+		expect(footerStatus({ ...both, gitConfig: true })).toBe("🫧 🔑 🔀 🐳");
 		expect(footerStatus({ ...both, mode: "direct" })).toBe("💻");
 		expect(footerStatus({ ...both, mode: "ssh", remote: { host: "fixture", cwd: "/root", home: "/root" } })).toBe("🌐 fixture:/root");
 	});

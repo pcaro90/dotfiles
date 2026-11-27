@@ -19,6 +19,7 @@ export interface EnvironmentState {
 	profileReadPaths: string[];
 	readGrants: string[];
 	sshAgent: boolean;
+	gitConfig: boolean;
 	docker: boolean;
 	mcpServers: string[];
 	sshSkills: string[];
@@ -29,6 +30,7 @@ export interface EnvironmentState {
 export type Resource =
 	| { type: "path"; path: string; access: "ro" | "rw" }
 	| { type: "ssh_agent" }
+	| { type: "git_config" }
 	| { type: "docker" }
 	| { type: "mcp"; server: string };
 
@@ -54,7 +56,7 @@ export function initialState(cwd: string, profile = defaultReadPaths()): Environ
 	return {
 		version: 1, mode: "bubble", localRoot: realpathSync(cwd), remote: null,
 		readPaths: [...profile], profileReadPaths: [...profile], readGrants: [], writePaths: [realpathSync(cwd), "/tmp"],
-		sshAgent: false, docker: false, mcpServers: [], sshSkills: ["@documentation"], omitDocs: false,
+		sshAgent: false, gitConfig: false, docker: false, mcpServers: [], sshSkills: ["@documentation"], omitDocs: false,
 	};
 }
 export function decodeState(value: unknown): EnvironmentState {
@@ -64,12 +66,13 @@ export function decodeState(value: unknown): EnvironmentState {
 		|| typeof v.localRoot !== "string" || !isAbsolute(v.localRoot)
 		|| ![v.readPaths, v.writePaths, v.profileReadPaths, v.readGrants, v.mcpServers, v.sshSkills].every(strings)
 		|| ![...v.readPaths, ...v.writePaths, ...v.profileReadPaths, ...v.readGrants].every(isAbsolute)
-		|| typeof v.sshAgent !== "boolean" || typeof v.docker !== "boolean" || typeof v.omitDocs !== "boolean"
+		|| typeof v.sshAgent !== "boolean" || (v.gitConfig !== undefined && typeof v.gitConfig !== "boolean") || typeof v.docker !== "boolean" || typeof v.omitDocs !== "boolean"
 		|| (v.pathAliases !== undefined && (!v.pathAliases || Array.isArray(v.pathAliases) || typeof v.pathAliases !== "object"
 			|| !Object.entries(v.pathAliases).every(([alias, target]) => isAbsolute(alias) && typeof target === "string" && isAbsolute(target) && !alias.includes("\0") && !target.includes("\0"))))
 		|| (v.remote !== null && (!v.remote || typeof v.remote.host !== "string" || !isAbsolute(v.remote.cwd) || !isAbsolute(v.remote.home)))
 		|| (v.mode === "ssh" && !v.remote)) throw new Error("Invalid Environment state in this session; refusing to execute. Use /env reset to restore defaults.");
-	return structuredClone(v);
+	// Older snapshots did not have this capability; never infer it from SSH access.
+	return { ...structuredClone(v), gitConfig: v.gitConfig ?? false };
 }
 export function restoreState(entries: readonly any[]): EnvironmentState | undefined {
 	const snapshot = entries.findLast((e) => e.type === "custom" && e.customType === STATE_ENTRY);
@@ -101,6 +104,7 @@ export function applyResource(state: EnvironmentState, resource: Resource, enabl
 		if (enabled && requested !== path) next.pathAliases = { ...next.pathAliases, [requested]: path };
 		if (!enabled && next.pathAliases) next.pathAliases = Object.fromEntries(Object.entries(next.pathAliases).filter(([alias, target]) => alias !== requested && target !== path));
 	} else if (resource.type === "ssh_agent") next.sshAgent = enabled;
+	else if (resource.type === "git_config") next.gitConfig = enabled;
 	else if (resource.type === "docker") next.docker = enabled;
 	else next.mcpServers = update(next.mcpServers, resource.server);
 	return next;
@@ -108,7 +112,8 @@ export function applyResource(state: EnvironmentState, resource: Resource, enabl
 export function describeResource(resource: Resource): string {
 	switch (resource.type) {
 		case "path": return `${resource.access.toUpperCase()} ${resource.path}`;
-		case "ssh_agent": return "Personal SSH agent (all loaded identities) + RO ~/.ssh/config and ~/.ssh/known_hosts (when present)";
+		case "ssh_agent": return "Personal SSH agent (all loaded identities) + RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub (when present)";
+		case "git_config": return "Git configuration: RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm (when present; includes gt tokens and TLS material, not the yadm repository)";
 		case "docker": return "Docker (full access to the local daemon)";
 		case "mcp": return `External MCP server: ${resource.server}`;
 	}
@@ -127,13 +132,13 @@ export function summary(state: EnvironmentState): string {
 /** Compare effective policy, not set ordering or refresh/provenance bookkeeping. */
 export function policyKey(state: EnvironmentState): string {
 	const remote = state.mode === "ssh" ? state.remote : null;
-	return JSON.stringify([state.mode, state.localRoot, remote?.host, remote?.cwd, remote?.home, state.sshAgent, state.docker,
+	return JSON.stringify([state.mode, state.localRoot, remote?.host, remote?.cwd, remote?.home, state.sshAgent, state.gitConfig, state.docker,
 		...[state.readPaths, state.writePaths, state.mcpServers, state.mode === "ssh" ? state.sshSkills : []].map((paths) => [...paths].sort()),
 		Object.entries(state.pathAliases ?? {}).sort()]);
 }
 export function footerStatus(state: EnvironmentState, ready = true): string {
 	if (!ready) return "⛔ /env";
-	if (state.mode === "bubble") return `${MODE_ICONS.bubble}${state.sshAgent ? " 🔑" : ""}${state.docker ? " 🐳" : ""}`;
+	if (state.mode === "bubble") return `${MODE_ICONS.bubble}${state.sshAgent ? " 🔑" : ""}${state.gitConfig ? " 🔀" : ""}${state.docker ? " 🐳" : ""}`;
 	return state.mode === "ssh" ? `${MODE_ICONS.ssh} ${target(state)}` : MODE_ICONS[state.mode];
 }
 /** Compact model context; full mount inventories belong in the explicit resource/status panel. */
@@ -141,8 +146,9 @@ export function stateMessage(state: EnvironmentState): string {
 	const lines = [`Environment: ${state.mode.toUpperCase()} · ${target(state)}`];
 	if (state.mode === "bubble") {
 		lines.push(`RW: ${state.writePaths.join(", ") || "none"}. RO: ${state.readPaths.length} configured paths + local skills. Other host paths hidden; home/cache private; network open.`);
-		lines.push(`SSH agent ${state.sshAgent ? "on" : "off"}; Docker ${state.docker ? "on" : "off"}; external MCP: ${state.mcpServers.join(", ") || "none"}.`);
-		if (state.sshAgent) lines.push("SSH agent access includes RO ~/.ssh/config and ~/.ssh/known_hosts when present; private keys and other SSH files are not automatically exposed.");
+		lines.push(`SSH agent ${state.sshAgent ? "on" : "off"}; Git config ${state.gitConfig ? "on" : "off"}; Docker ${state.docker ? "on" : "off"}; external MCP: ${state.mcpServers.join(", ") || "none"}.`);
+		if (state.sshAgent) lines.push("SSH agent access includes RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub when present; private SSH keys and other SSH files are not automatically exposed.");
+		if (state.gitConfig) lines.push("Git configuration access includes RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm when present, including gt tokens and TLS material. The yadm repository needs a separate path grant.");
 		lines.push("If blocked, ask the user with request_access; do not switch modes to bypass a denial.");
 	} else if (state.mode === "ssh") {
 		lines.push(`Project tools and ! run remotely; AGENTS.md, selected skills and Pi artifacts remain local (${state.localRoot}). Local skill scripts use the local bubble; SSH skills: ${state.sshSkills.join(", ") || "none"}.`);

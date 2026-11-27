@@ -51,7 +51,8 @@ Failed initial setup blocks execution; it never silently runs on the host instea
 | Shortcut | Action |
 | --- | --- |
 | **Ctrl+1** | Toggle the personal SSH agent (all identities) in bubble mode. |
-| **Ctrl+2** | Toggle full Docker daemon access in bubble mode. |
+| **Ctrl+2** | Toggle personal Git configuration (Git, gt and yadm) RO in bubble mode. |
+| **Ctrl+3** | Toggle full Docker daemon access in bubble mode. |
 | **Ctrl+Tab** | Toggle local **bubble ↔ direct** mode; direct is unrestricted local execution. |
 
 These are explicit user actions, without an extra confirmation dialog. Capability toggles
@@ -61,13 +62,14 @@ actions cannot spill into a replacement session. They affect new operations only
 be used during a turn. Mode changes still require an idle agent, retain existing grants,
 and never automatically leave SSH. The shortcuts do not recover blocked initialization.
 
-The footer shows actual current grants: **🫧**, **🫧 🔑**, **🫧 🐳**, or **🫧 🔑 🐳**.
+The footer shows actual current grants beside **🫧**: **🔑** for SSH, **🔀** for Git
+configuration and **🐳** for Docker (for example, **🫧 🔑 🔀 🐳**).
 Direct and SSH retain **💻** and **🌐 host:path**; their host/remote permissions are not
 controlled by the bubble capability toggles.
 
 **Terminal compatibility:** Pi recognizes these keys via Kitty/CSI-u or xterm
 `modifyOtherKeys`. Foot supports these protocols; fish needs no extra bindings while Pi
-owns terminal input. Plain `1`, `2`, Tab and Ctrl+Space/NUL are not accepted as substitutes.
+owns terminal input. Plain `1`, `2`, `3`, Tab and Ctrl+Space/NUL are not accepted as substitutes.
 A desktop/terminal shortcut that intercepts the chord must be changed separately.
 
 For tmux (tested with 3.8), extended keys must reach the application. If necessary, add to
@@ -119,8 +121,8 @@ resources. No shell expansion or commands are evaluated in this JSON file.
 
 New sessions use the current config. Existing sessions keep their saved profile until
 **`/env refresh`** (also available in the panel). Refresh replaces the profile defaults,
-retains explicit RO/RW grants, aliases, agent/Docker/MCP permissions and the execution mode,
-and applies to new operations only. It reapplies configured defaults, including defaults
+retains explicit RO/RW grants, aliases, agent/Git configuration/Docker/MCP permissions and
+the execution mode, and applies to new operations only. It reapplies configured defaults, including defaults
 previously removed from the session. `/env reset` additionally discards session grants.
 State saved by early versions of Environment, without this profile metadata, is rejected
 on restore like any invalid state; `/env reset` restores the defaults.
@@ -145,7 +147,7 @@ New sessions start with:
   and no inherited arbitrary environment variables or shell startup hooks.
 - **Open network**, including services reachable from the host network. There is no
   destination/domain filtering in this version.
-- Personal SSH agent, Docker socket, and external MCP tool calls **off**.
+- Personal SSH agent, Git configuration, Docker socket, and external MCP tool calls **off**.
 
 Skills retain the absolute names Pi advertises, even if their directories are symlinks
 into another repository. Both the real target and the advertised name are available RO;
@@ -166,10 +168,12 @@ like any other project. This is intentional, not a credential boundary for that 
 /env allow ro /srv/reference
 /env allow rw "/srv/build results"
 /env allow ssh-agent
+/env allow git-config
 /env allow docker
 /env allow mcp docs
 /env revoke rw "/srv/build results"
 /env revoke ssh-agent
+/env revoke git-config
 /env revoke docker
 /env revoke mcp docs
 ```
@@ -184,14 +188,33 @@ cannot be checked (`echo x > link` writes into the private home). More-specific 
 grant does not remove access inherited from a broader grant. Missing/stale paths can still
 be revoked through `/env resources` or `/env revoke`; `/env reset` is another recovery path.
 
-The **personal SSH agent is all-or-nothing**, without copying private keys into the
-bubble. Enabling it also mounts **`~/.ssh/config` and `~/.ssh/known_hosts` RO**, when
-present, including symlinked files. Missing files are skipped. These automatic mounts
-follow the agent capability: revoking it removes them from new executions, while explicit
-filesystem grants remain in effect (including an explicit RW grant for either file).
-Included configuration and other host-verification files still need separate grants; the
-capability does not mount private key files or the complete `~/.ssh` directory. Read-only
-`known_hosts` cannot save new host keys; update it on the host or explicitly grant RW.
+The **personal SSH agent is all-or-nothing**, without copying private SSH keys into the
+bubble. Enabling it also mounts **`~/.ssh/config`, `~/.ssh/known_hosts` and `~/.ssh/*.pub`
+RO**, when present, including symlinked files. The `.pub` selection is non-recursive and
+does not validate key contents. Public keys let OpenSSH select identities from the agent
+with `IdentityFile` and `IdentitiesOnly yes`; private SSH keys and the complete `~/.ssh`
+directory are not mounted. SSH access does not grant Git/Gitea/yadm configuration.
+
+**Git configuration** is an independent capability (`/env allow git-config` or **Ctrl+2**).
+It mounts **`~/.gitconfig`, `~/.config/git`, `~/.config/gitea-cli` and `~/.config/yadm` RO**,
+when present, including symlinked files/directories. The directories are exposed completely,
+including **gt tokens stored in files and any TLS certificates/private client keys they
+contain**: RO prevents modification, not reading or using those credentials. Keyring access
+is not granted; configure gt with `--credential-store=file` to use tokens inside the bubble.
+This capability is not required to run Git on an already accessible workspace and does not
+implicitly grant the SSH agent.
+
+The **yadm repository is not configuration** and is not automatically exposed. To commit
+dotfiles, explicitly grant **RW `~/.local/share/yadm/repo.git`**. Other dotfiles accessed by
+yadm hooks or alternates still need their own grants; the extension does not disable those
+actions or grant the complete home.
+
+Missing paths and dangling links are skipped. Automatic mounts follow their respective
+capability: revoking it removes them from new executions, while explicit filesystem grants
+remain in effect (including explicit RW grants). Included Git/SSH configuration, other
+host-verification files and unexposed symlink targets inside mounted directories still need
+separate grants. Read-only `known_hosts` cannot save new host keys; update it on the host or
+explicitly grant RW.
 
 Docker grants access to the local Unix socket and, when present, `~/.docker` RO; it is full
 daemon access, not command filtering. Known SSH/Docker socket paths are masked when disabled
@@ -208,7 +231,7 @@ The agent source is selected in this order:
 If SSH/tmux did not inherit the desktop variable but the socket exists on the same host,
 the fallback works without agent forwarding, a tmux query, or a shell startup hook. Detection
 is not authorization: `/env allow ssh-agent` or `request_access` must still grant access.
-The bubble mounts that socket at **`/run/environment/ssh-agent.sock`** alongside the two
+The bubble mounts that socket at **`/run/environment/ssh-agent.sock`** alongside the
 optional SSH files, and exports the internal socket path as `SSH_AUTH_SOCK`. The host SSH backend uses the same selection independently
 of whether the bubble has a grant; an unavailable agent does not disable OpenSSH's normal
 key-file authentication. Direct mode retains its normal host environment.
@@ -275,7 +298,9 @@ navigation use the current branch's saved state. The global config defines the b
 profile and agent fallback; grants remain in the session JSONL, not in a separate global
 permissions file. Profile provenance and explicit RO grants are recorded so refresh can
 preserve them even when a broader root temporarily covers them. This state is intentionally
-editable if its session file is in an accessible workspace.
+editable if its session file is in an accessible workspace. Snapshots predating the Git
+configuration capability restore it **off**, independently of saved SSH access; explicit
+path grants remain unchanged.
 
 Each change persists the policy and updates the footer immediately, but queues no model
 message. Before the next input, Environment compares it with the last policy communicated
@@ -291,8 +316,8 @@ rewritten or filtered to coalesce notices: updates only append to context, prese
 cached prefix. This does not guarantee cache hits from the provider.
 
 The footer uses **🫧** (bubble), **💻** (direct), **🌐 host:path** (SSH), or **⛔ /env** (blocked),
-without an `Env:` label or redundant local path. In bubble mode, **🔑** and **🐳** appear beside
-**🫧** while their respective grants are enabled.
+without an `Env:` label or redundant local path. In bubble mode, **🔑**, **🔀** and **🐳**
+appear beside **🫧** while their respective grants are enabled.
 
 Transcript messages collapse to one line and can be expanded. Model-facing messages summarize the RO inventory instead of listing every installed toolchain path;
 `/env resources`, `/env status full`, and "Show full status" retain the full details.

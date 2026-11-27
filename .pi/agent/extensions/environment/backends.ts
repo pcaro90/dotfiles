@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, posix, resolve } from "node:path";
 import type { EnvironmentState, Remote } from "./state.js";
@@ -57,18 +57,18 @@ export function bubbleMounts(state: EnvironmentState, sessionId: string, skillRo
 	const scratch = privateHome(sessionId);
 	for (const p of [scratch, resolve(scratch, ".cache"), resolve(scratch, ".config"), resolve(scratch, ".local/share")]) mkdirSync(p, { recursive: true, mode: 0o700 });
 	add(homedir(), "rw", scratch, true);
-	if (state.sshAgent) {
-		add(BUBBLE_AGENT_SOCKET, "ro", requireSocket(sockets.agent, "SSH agent"));
-		// Only these optional files accompany the agent; never expose the whole .ssh directory.
-		// Apply explicit filesystem grants afterwards so their RO/RW policy still wins.
-		for (const name of ["config", "known_hosts"]) {
-			const path = resolve(homedir(), ".ssh", name);
-			if (!existsSync(path)) continue;
-			if (!statSync(path).isFile()) throw new Error(`SSH agent resource is not a regular file: ${path}`);
-			const target = realpathSync(path);
-			add(target, "ro");
-			if (path !== target) { add(path, "ro", target); pathAliases[path] ??= target; }
-		}
+	if (state.sshAgent) add(BUBBLE_AGENT_SOCKET, "ro", requireSocket(sockets.agent, "SSH agent"));
+	const ssh = resolve(homedir(), ".ssh");
+	const gitDirectories = ["git", "gitea-cli", "yadm"].map((name) => resolve(homedir(), ".config", name));
+	const files = state.sshAgent ? ["config", "known_hosts", ...(existsSync(ssh) ? readdirSync(ssh).filter((name) => name.endsWith(".pub")) : [])] : [];
+	// Independent capabilities; apply explicit filesystem grants afterwards so their policy wins.
+	for (const path of [...files.map((name) => resolve(ssh, name)), ...(state.gitConfig ? [resolve(homedir(), ".gitconfig"), ...gitDirectories] : [])]) {
+		if (!existsSync(path)) continue;
+		const info = statSync(path), directory = gitDirectories.includes(path);
+		if (directory ? !info.isDirectory() : !info.isFile()) throw new Error(`Bubble resource is not a ${directory ? "directory" : "regular file"}: ${path}`);
+		const target = realpathSync(path);
+		add(target, "ro");
+		if (path !== target) { add(path, "ro", target); pathAliases[path] ??= target; }
 	}
 	for (const path of state.readPaths) add(path, "ro");
 	// Automatic skill grants need the advertised aliases too, not only real paths hidden behind the private home.

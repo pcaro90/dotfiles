@@ -10,6 +10,7 @@ import environment, { localSkillScript, withoutDocs } from "../index.js";
 import { applyResource, canonicalPath, commandWords, decodeState, initialState, policyKey, restoreState, STATE_ENTRY, type EnvironmentState } from "../state.js";
 import { backendCapture, bubbleBackend, directBackend, parseSshTarget, privateHome, probeBubble, remotePath, resolveSshTarget, sshBackend } from "../backends.js";
 import { runProcess, shellQuote } from "../process.js";
+import { resources } from "../ui.js";
 import { registerEnvironmentTools, bashOperations } from "../tools.js";
 
 // Outside /tmp: /tmp is intentionally shared and therefore is not a valid denial fixture.
@@ -76,7 +77,7 @@ function text(result: any): string { return result.content.filter((c: any) => c.
 describe("state and argument handling", () => {
 	test("default-deny, project and /tmp RW, no privileged sockets", () => {
 		expect(policy.writePaths).toEqual([project, "/tmp"]);
-		expect(policy.sshAgent).toBe(false); expect(policy.docker).toBe(false);
+		expect(policy.sshAgent).toBe(false); expect(policy.gitConfig).toBe(false); expect(policy.docker).toBe(false);
 		expect(policy.readPaths).not.toContain(homedir());
 	});
 	test("state roundtrips, branches and invalid persisted data", () => {
@@ -86,11 +87,18 @@ describe("state and argument handling", () => {
 		expect(() => decodeState({ ...policy, mode: "oops" })).toThrow("Invalid Environment");
 		expect(() => decodeState({ ...policy, writePaths: ["relative"] })).toThrow("Invalid Environment");
 	});
+	test("legacy snapshots default Git configuration off without mutating the saved policy", () => {
+		const { gitConfig: _gitConfig, ...legacy } = { ...policy, sshAgent: true };
+		expect(decodeState(legacy)).toEqual({ ...policy, sshAgent: true, gitConfig: false });
+		expect(legacy).not.toHaveProperty("gitConfig");
+		for (const gitConfig of [null, "true", 1]) expect(() => decodeState({ ...policy, gitConfig })).toThrow("Invalid Environment");
+	});
 	test("policy equality ignores ordering/provenance and dormant SSH settings, not actual access", () => {
 		expect(policyKey({ ...policy, readPaths: [...policy.readPaths].reverse(), writePaths: [...policy.writePaths].reverse(), profileReadPaths: [], readGrants: [readonly], sshSkills: ["other"], remote: { host: "unused", cwd: "/", home: "/" } })).toBe(policyKey(policy));
 		expect(policyKey({ ...policy, readPaths: [...policy.readPaths.slice(0, -1), secret] })).not.toBe(policyKey(policy));
 		expect(policyKey({ ...policy, pathAliases: { "/alias": readonly } })).not.toBe(policyKey(policy));
 		expect(policyKey({ ...policy, sshAgent: true })).not.toBe(policyKey(policy));
+		expect(policyKey({ ...policy, gitConfig: true })).not.toBe(policyKey(policy));
 	});
 	test("RO/RW changes do not mutate previous execution policies", () => {
 		const changed = applyResource(policy, { type: "path", path: readonly, access: "rw" });
@@ -175,21 +183,39 @@ describe("keyboard shortcuts", () => {
 	}
 	test("native bindings recognize CSI-u/Kitty and modifyOtherKeys, never plain digits, Tab or Ctrl+Space", () => {
 		const h = fakePi(); environment(h.pi);
-		expect([...h.shortcuts.keys()]).toEqual(["ctrl+1", "ctrl+2", "ctrl+tab"]);
-		for (const [key, code] of [["ctrl+1", 49], ["ctrl+2", 50], ["ctrl+tab", 9]] as const) {
+		expect([...h.shortcuts.keys()]).toEqual(["ctrl+1", "ctrl+2", "ctrl+3", "ctrl+tab"]);
+		for (const [key, code] of [["ctrl+1", 49], ["ctrl+2", 50], ["ctrl+3", 51], ["ctrl+tab", 9]] as const) {
 			expect(matchesKey(`\x1b[${code};5u`, key)).toBe(true);
 			expect(matchesKey(`\x1b[27;5;${code}~`, key)).toBe(true);
-			for (const ordinary of ["1", "2", "\t", "\0", "\x1b[32;5u"]) expect(matchesKey(ordinary, key)).toBe(false);
+			for (const ordinary of ["1", "2", "3", "\t", "\0", "\x1b[32;5u"]) expect(matchesKey(ordinary, key)).toBe(false);
 		}
 	});
-	test("Ctrl+1/Ctrl+2 toggle independently, update footer immediately and survive reload", async () => {
+	test("Ctrl+1/2/3 independently toggle SSH/Git configuration/Docker and survive reload", async () => {
 		await fixture(async (h, press) => {
-			await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(true); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑");
-			await press("ctrl+2"); expect(restoreState(h.entries)!.docker).toBe(true); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🐳");
-			await h.emit("session_start", { reason: "reload" }); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🐳");
-			await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🐳");
-			await press("ctrl+2"); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧");
+			await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(true); expect(restoreState(h.entries)!.gitConfig).toBe(false); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑");
+			await press("ctrl+2"); expect(restoreState(h.entries)!.gitConfig).toBe(true); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🔀");
+			await press("ctrl+3"); expect(restoreState(h.entries)!.docker).toBe(true); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🔀 🐳");
+			await h.emit("session_start", { reason: "reload" }); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🔀 🐳");
+			await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🔀 🐳");
+			await press("ctrl+2"); expect(restoreState(h.entries)!.gitConfig).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🐳");
+			await press("ctrl+3"); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧");
 			expect(h.messages).toHaveLength(0);
+		});
+	});
+	test("Git configuration needs no working SSH/Docker socket and is shared by command, UI and request_access", async () => {
+		await fixture(async (h, press, files) => {
+			process.env.SSH_AUTH_SOCK = files.agent + ".missing"; process.env.DOCKER_HOST = `unix://${files.docker}.missing`;
+			await press("ctrl+2"); expect(restoreState(h.entries)!.gitConfig).toBe(true); expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧 🔀");
+			await h.commands.get("env").handler("revoke git-config", h.ctx); expect(restoreState(h.entries)!.gitConfig).toBe(false);
+			await h.commands.get("env").handler("allow git-config", h.ctx); expect(restoreState(h.entries)!.gitConfig).toBe(true);
+			await press("ctrl+2"); expect(restoreState(h.entries)!.gitConfig).toBe(false);
+			const select = h.ctx.ui.select, choices = ["Grant access", "Git configuration", "Close"];
+			h.ctx.ui.select = async () => choices.shift(); await h.commands.get("env").handler("", h.ctx); h.ctx.ui.select = select;
+			expect(restoreState(h.entries)!.gitConfig).toBe(true); expect(resources(restoreState(h.entries)!)).toContainEqual({ type: "git_config" });
+			await h.commands.get("env").handler("revoke git-config", h.ctx);
+			const result = await h.execute("request_access", { resources: [{ type: "git_config" }], reason: "Read Git configuration" });
+			expect(result.details.granted).toBe(true); expect(text(result)).toContain("Git config on"); expect(restoreState(h.entries)!.gitConfig).toBe(true);
+			expect(h.notices).toEqual([]);
 		});
 	});
 	test("failed enables are atomic, do not poison the queue, and stale sockets can be revoked", async () => {
@@ -198,14 +224,14 @@ describe("keyboard shortcuts", () => {
 			process.env.SSH_AUTH_SOCK = files.agent + ".missing"; await press("ctrl+1");
 			expect(restoreState(h.entries)).toEqual(before); expect(h.messages).toHaveLength(0); expect(h.notices.at(-1)[1]).toBe("error");
 			process.env.SSH_AUTH_SOCK = files.agent; await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(true);
-			process.env.DOCKER_HOST = `unix://${files.docker}.missing`; await press("ctrl+2"); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.messages).toHaveLength(0);
+			process.env.DOCKER_HOST = `unix://${files.docker}.missing`; await press("ctrl+3"); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.messages).toHaveLength(0);
 			process.env.SSH_AUTH_SOCK = files.agent + ".missing"; await press("ctrl+1"); expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(h.statuses.at(-1)[1]).toBe("🫧");
 		});
 	});
 	test("rapid repeated/mixed presses are serialized instead of losing toggles", async () => {
 		await fixture(async (h, press) => {
-			await Promise.all([press("ctrl+1"), press("ctrl+2"), press("ctrl+1"), press("ctrl+2")]);
-			expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.messages).toHaveLength(0);
+			await Promise.all([press("ctrl+1"), press("ctrl+2"), press("ctrl+3"), press("ctrl+1"), press("ctrl+2"), press("ctrl+3")]);
+			expect(restoreState(h.entries)!.sshAgent).toBe(false); expect(restoreState(h.entries)!.gitConfig).toBe(false); expect(restoreState(h.entries)!.docker).toBe(false); expect(h.messages).toHaveLength(0);
 			expect(h.notices).toEqual([]);
 		});
 	});
@@ -215,15 +241,15 @@ describe("keyboard shortcuts", () => {
 			const [initial] = await input(); expect(initial.message.display).toBe(false);
 			expect(convertToLlm([{ ...initial.message, role: "custom", timestamp: 0 }])).toEqual([{ role: "user", content: [{ type: "text", text: initial.message.content }], timestamp: 0 }]);
 			const prefix = JSON.stringify(h.entries), length = h.entries.length;
-			await press("ctrl+2"); await press("ctrl+2");
+			await press("ctrl+3"); await press("ctrl+3");
 			expect((await input())[0]).toBeUndefined(); expect(h.messages).toHaveLength(0);
 			expect(JSON.stringify(h.entries.slice(0, length))).toBe(prefix); // Never rewrite cached history.
-			await press("ctrl+1"); await press("ctrl+2");
+			await press("ctrl+1"); await press("ctrl+2"); await press("ctrl+3");
 			const [changed] = await input(); expect(changed.message.display).toBe(true);
-			expect(changed.message.content).toContain("SSH agent on; Docker on");
+			expect(changed.message.content).toContain("SSH agent on; Git config on; Docker on");
 			expect((await input())[0]).toBeUndefined();
 			await h.emit("session_start", { reason: "reload" }); expect((await input())[0]).toBeUndefined();
-			await press("ctrl+2"); await h.emit("session_start", { reason: "reload" }); await press("ctrl+2");
+			await press("ctrl+3"); await h.emit("session_start", { reason: "reload" }); await press("ctrl+3");
 			expect((await input())[0]).toBeUndefined();
 			expect(h.entries.filter((e) => e.type === "custom_message")).toHaveLength(2);
 		});
@@ -232,14 +258,14 @@ describe("keyboard shortcuts", () => {
 		await fixture(async (h, press) => {
 			const input = () => h.emit("before_agent_start", { systemPromptOptions: { skills: [] } });
 			await input(); h.ctx.isIdle = () => false;
-			h.ctx.ui.select = async () => { await press("ctrl+2"); return "Allow"; };
+			h.ctx.ui.select = async () => { await press("ctrl+3"); return "Allow"; };
 			const result = await h.execute("request_access", { resources: [{ type: "path", path: readonly, access: "rw" }], reason: "Write fixture" });
 			expect(result.details.granted).toBe(true); expect(text(result)).toContain("Docker on"); expect(text(result)).toContain(`RW ${readonly}`);
 			expect(result.details.policy).toBe(policyKey(restoreState(h.entries)!)); expect(h.messages).toHaveLength(0);
 			h.entries.push({ type: "message", message: { role: "toolResult", toolName: "request_access", ...result } });
 			h.ctx.isIdle = () => true; await h.emit("session_start", { reason: "reload" });
 			expect((await input())[0]).toBeUndefined(); // The tool result already informed the model.
-			await press("ctrl+2"); await h.commands.get("env").handler(`allow ro ${shellQuote(readonly)}`, h.ctx);
+			await press("ctrl+3"); await h.commands.get("env").handler(`allow ro ${shellQuote(readonly)}`, h.ctx);
 			const [revoked] = await input(); expect(revoked.message.display).toBe(true); expect(revoked.message.content).toContain("Docker off");
 			expect((await input())[0]).toBeUndefined();
 		});
@@ -256,11 +282,11 @@ describe("keyboard shortcuts", () => {
 	});
 	test("Ctrl+Tab toggles local modes without resetting grants; busy mode changes are rejected", async () => {
 		await fixture(async (h, press) => {
-			await press("ctrl+1"); await press("ctrl+2"); await press("ctrl+tab");
+			await press("ctrl+1"); await press("ctrl+2"); await press("ctrl+3"); await press("ctrl+tab");
 			expect(restoreState(h.entries)!.mode).toBe("direct"); expect(h.statuses.at(-1)[1]).toBe("💻");
 			const direct = restoreState(h.entries), count = h.messages.length;
-			await press("ctrl+1"); await press("ctrl+2"); expect(restoreState(h.entries)).toEqual(direct); expect(h.messages).toHaveLength(count);
-			await press("ctrl+tab"); expect(restoreState(h.entries)!.mode).toBe("bubble"); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🐳");
+			await press("ctrl+1"); await press("ctrl+2"); await press("ctrl+3"); expect(restoreState(h.entries)).toEqual(direct); expect(h.messages).toHaveLength(count);
+			await press("ctrl+tab"); expect(restoreState(h.entries)!.mode).toBe("bubble"); expect(h.statuses.at(-1)[1]).toBe("🫧 🔑 🔀 🐳");
 			h.ctx.isIdle = () => false;
 			await press("ctrl+tab"); expect(restoreState(h.entries)!.mode).toBe("bubble"); expect(h.notices.at(-1)[0]).toContain("stop");
 			const snapshot = restoreState(h.entries)!; await press("ctrl+1"); // Capability changes are allowed while busy, for future calls.
@@ -270,16 +296,16 @@ describe("keyboard shortcuts", () => {
 	test("shortcuts never leave SSH or unblock failed initialization", async () => {
 		const remote: EnvironmentState = { ...policy, mode: "ssh", remote: { host: "not-contacted.invalid", cwd: "/root", home: "/root" } };
 		const h = await loaded({}, remote), count = h.entries.length;
-		for (const key of ["ctrl+1", "ctrl+2", "ctrl+tab"]) await h.shortcuts.get(key).handler(h.ctx);
+		for (const key of ["ctrl+1", "ctrl+2", "ctrl+3", "ctrl+tab"]) await h.shortcuts.get(key).handler(h.ctx);
 		expect(h.entries).toHaveLength(count); expect(restoreState(h.entries)!.mode).toBe("ssh"); expect(h.messages).toHaveLength(0);
 		const blocked = await loaded({ direct: true, ssh: "host" }), entries = blocked.entries.length;
-		for (const key of ["ctrl+1", "ctrl+2", "ctrl+tab"]) await blocked.shortcuts.get(key).handler(blocked.ctx);
+		for (const key of ["ctrl+1", "ctrl+2", "ctrl+3", "ctrl+tab"]) await blocked.shortcuts.get(key).handler(blocked.ctx);
 		expect(blocked.entries).toHaveLength(entries); expect(blocked.messages).toHaveLength(0); expect(blocked.notices.at(-1)[0]).toContain("mutually exclusive");
 	});
 	test("in-flight/queued shortcut grants are discarded after shutdown", async () => {
 		await fixture(async (h, press, files) => {
 			const count = h.entries.length; writeFileSync(files.gate, "wait");
-			const first = press("ctrl+1"), second = press("ctrl+2");
+			const first = press("ctrl+1"), second = press("ctrl+3");
 			for (let i = 0; i < 100 && !existsSync(files.started); i++) await Bun.sleep(5);
 			expect(existsSync(files.started)).toBe(true); await h.emit("session_shutdown"); rmSync(files.gate);
 			await Promise.all([first, second]); expect(h.entries).toHaveLength(count); expect(h.messages).toHaveLength(0);
