@@ -131,8 +131,8 @@
     bindsym $mod+p exec bash -c 'cliphist list | rofi -dmenu -i -disable-history | cliphist decode | wl-copy'
 
 ## Handy PTT
-    bindsym --no-repeat XF86Mail exec pkill -USR2 -x handy
-    bindsym --release XF86Mail exec pkill -USR2 -x handy
+    bindsym --no-repeat XF86Mail exec handy --toggle-transcription
+    bindsym --release XF86Mail exec handy --toggle-transcription
 
 ## Sway Control
     bindsym $mod+q kill
