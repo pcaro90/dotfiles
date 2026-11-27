@@ -149,7 +149,7 @@ export function stateMessage(state: EnvironmentState): string {
 		lines.push(`SSH agent ${state.sshAgent ? "on" : "off"}; Git config ${state.gitConfig ? "on" : "off"}; Docker ${state.docker ? "on" : "off"}; external MCP: ${state.mcpServers.join(", ") || "none"}.`);
 		if (state.sshAgent) lines.push("SSH agent access includes RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub when present; private SSH keys and other SSH files are not automatically exposed.");
 		if (state.gitConfig) lines.push("Git configuration access includes RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm when present, including gt tokens and TLS material. The yadm repository needs a separate path grant.");
-		lines.push("If blocked, ask the user with request_access; do not switch modes to bypass a denial.");
+		lines.push("If blocked, ask the user with request_access; do not bypass denied access.");
 	} else if (state.mode === "ssh") {
 		lines.push(`Project tools and ! run remotely; AGENTS.md, selected skills and Pi artifacts remain local (${state.localRoot}). Local skill scripts use the local bubble; SSH skills: ${state.sshSkills.join(", ") || "none"}.`);
 	} else lines.push("Local host execution, unrestricted by Environment.");
