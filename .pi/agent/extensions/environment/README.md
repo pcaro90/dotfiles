@@ -102,6 +102,7 @@ share one RO root list; there is no separate trust level based on how a tool was
       "~/.zvm",
       "~/.rustup",
       "~/.local/pipx",
+      "~/.local/share/uv/python",
       "~/.local/share/uv/tools",
       "~/.local/share/pnpm",
       "~/src/3rd/radare2"
