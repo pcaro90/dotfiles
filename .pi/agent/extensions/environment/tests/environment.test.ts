@@ -571,6 +571,31 @@ describe("extension lifecycle and UX", () => {
 		await h.commands.get("env").handler("allow mcp docs", h.ctx);
 		expect((await h.emit("tool_call", { toolName: "mcp__docs__search", input: {}, parentToolCallId: "codemode/2" }))[0]).toBeUndefined();
 	});
+	test("one namespace approval permits Outline nested/tools/resources without widening legacy grants", async () => {
+		const h = await loaded({}, { ...policy, mcpServers: ["mcp__Outline"] });
+		h.pi.getAllTools = () => [{ name: "mcp__Outline__search", namespace: { name: "mcp__Outline", aliases: ["Outline"] } }];
+		const call = { toolName: "mcp__Outline__search", input: {}, parentToolCallId: "codemode/1" };
+		expect((await h.emit("tool_call", call))[0].reason).toContain('"server":"Outline"');
+		const approval = await h.execute("request_access", { resources: [{ type: "mcp", server: "mcp__Outline" }], reason: "Outline regression" });
+		expect(approval.details.resources).toEqual([{ type: "mcp", server: "Outline" }]);
+		expect((await h.emit("tool_call", call))[0]).toBeUndefined();
+		expect((await h.emit("tool_call", { toolName: "mcp__other__search", input: {} }))[0].block).toBe(true);
+		for (const toolName of ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]) {
+			const input = { server: "mcp__Outline", uri: "outline://fixture" };
+			expect((await h.emit("tool_call", { toolName, input }))[0]).toBeUndefined();
+			expect(input.server).toBe("Outline");
+		}
+		expect((await h.emit("tool_call", { toolName: "list_mcp_resources", input: {} }))[0].block).toBe(true);
+		await h.commands.get("env").handler("revoke mcp Outline", h.ctx);
+		expect((await h.emit("tool_call", call))[0].block).toBe(true);
+	});
+	test("hyphenated MCP servers authorize by configured name, not sanitized namespace", async () => {
+		const h = await loaded();
+		h.pi.getAllTools = () => [{ name: "mcp__dev_radius__search", namespace: { name: "mcp__dev_radius", aliases: ["dev-radius"] } }];
+		await h.commands.get("env").handler("allow mcp mcp__dev_radius", h.ctx);
+		expect(restoreState(h.entries)!.mcpServers).toEqual(["dev-radius"]);
+		expect((await h.emit("tool_call", { toolName: "mcp__dev_radius__search", input: {}, parentToolCallId: "codemode/1" }))[0]).toBeUndefined();
+	});
 });
 
 describe("SSH transport without a live remote", () => {

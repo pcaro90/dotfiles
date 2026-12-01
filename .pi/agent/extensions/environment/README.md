@@ -327,9 +327,21 @@ Transcript messages collapse to one line and can be expanded. Model-facing messa
 
 Pi's native MCP support remains in charge of server configuration and discovery (`/mcp`).
 In bubble mode, an MCP tool/resource call needs an explicit grant for its server, including
-nested calls from `codemode`. A server grant is a trusted **external capability**, not a
-promise that the server runs inside Bubblewrap or on the SSH target. Unscoped resource
-listing is blocked; specify an authorized server.
+nested calls from `codemode`. Use the **configured server name** in `request_access`,
+for example `{type: "mcp", server: "Outline"}` for namespace `mcp__Outline`. Known
+namespace/script-identifier aliases are resolved from registered tool metadata **before
+the approval dialog**, and the dialog, result and saved grant all use the configured name.
+The same identity is used for direct/nested tool calls and scoped resource calls, including
+servers whose configured names contain hyphens. Exact configured names take precedence
+over namespace aliases; case is not folded and ambiguous aliases fail closed.
+
+A server grant is a trusted **external capability**, not a promise that the server runs
+inside Bubblewrap or on the SSH target. Unscoped resource listing is blocked; specify an
+authorized server. Explicit unknown names remain supported for disconnected/resource-only
+servers without registered tool metadata: granting a name is not a connection check.
+Existing saved grants are not silently reinterpreted or widened. A legacy literal
+`mcp__Outline` grant can still be revoked by that exact spelling; re-requesting access
+resolves known aliases before the user approves the configured server.
 
 This gate controls calls, **not startup of already configured MCP servers**. Pi and trusted
 extensions/stdio MCP servers remain host processes. Other unknown custom tools are blocked

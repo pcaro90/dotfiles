@@ -41,7 +41,7 @@ export async function chooseGrant(controls: Controls, ctx: ExtensionContext): Pr
 	else if (choice === "Git configuration") resource = { type: "git_config" };
 	else if (choice === "Docker daemon") resource = { type: "docker" };
 	else {
-		const server = await ctx.ui.input("MCP server name", "Exact configured server name");
+		const server = await ctx.ui.input("MCP server name", "Configured server name, e.g. Outline (namespace mcp__Outline)");
 		if (!server?.trim()) return;
 		resource = { type: "mcp", server: server.trim() };
 	}

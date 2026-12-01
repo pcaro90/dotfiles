@@ -16,13 +16,14 @@ import {
 import { bashOperations, registerEnvironmentTools } from "./tools.js";
 import { environmentPanel, resourcePanel, skillsPanel, type Controls } from "./ui.js";
 import { renderEnvironmentMessage } from "./presentation.js";
+import { mcpToolServer, normalizeMcpResources, mcpPermissionReason, resolveMcpServer } from "./mcp.js";
 
 const ResourceSchema = Type.Union([
 	Type.Object({ type: Type.Literal("path"), path: Type.String({ minLength: 1 }), access: Type.Union([Type.Literal("ro"), Type.Literal("rw")]) }),
 	Type.Object({ type: Type.Literal("ssh_agent") }),
 	Type.Object({ type: Type.Literal("git_config") }),
 	Type.Object({ type: Type.Literal("docker") }),
-	Type.Object({ type: Type.Literal("mcp"), server: Type.String({ minLength: 1, pattern: "^[A-Za-z0-9_-]+$" }) }),
+	Type.Object({ type: Type.Literal("mcp"), server: Type.String({ minLength: 1, pattern: "^[A-Za-z0-9_-]+$", description: "Exact configured MCP server name, e.g. Outline for namespace mcp__Outline. Known namespace aliases are resolved before approval." }) }),
 ]);
 const interpreters = new Set(["bash", "sh", "node", "bun", "python", "python2", "python3", "ruby", "perl", "php"]);
 const basicTools = new Set(["read", "write", "edit", "bash", "codemode", "request_access", "questionnaire", "tool_search"]);
@@ -132,7 +133,12 @@ export default function environment(pi: ExtensionAPI): void {
 	};
 	const validateResources = (resources: Resource[], enabled: boolean) => {
 		let candidate = structuredClone(state);
-		for (const resource of resources) {
+		// Preserve literal old grants on revoke; never silently reinterpret saved permissions.
+		const normalized = enabled ? normalizeMcpResources(resources, pi.getAllTools()) : resources.map((resource) =>
+			resource.type === "mcp" && !state.mcpServers.includes(resource.server)
+				? normalizeMcpResources([resource], pi.getAllTools())[0] : resource,
+		);
+		for (const resource of normalized) {
 			if (enabled && resource.type === "ssh_agent") requireSocket(selectAgentSocket(), "SSH agent");
 			if (enabled && resource.type === "docker") requireSocket(dockerSocket(), "Docker");
 			if (resource.type === "mcp" && !/^[A-Za-z0-9_-]+$/.test(resource.server)) throw new Error("Invalid MCP server name.");
@@ -248,7 +254,7 @@ export default function environment(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "request_access", label: "Request access", exposure: "model-only",
-		description: "Ask the user to grant local bubble resources for this session: RO/RW paths, personal SSH agent (also RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub), Git configuration (RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm, including gt tokens and TLS material but not the yadm repository), Docker, or an external MCP server. Optional paths are skipped when absent. Does not change execution mode or retry commands. Existing executions are unaffected.",
+		description: "Ask the user to grant local bubble resources for this session: RO/RW paths, personal SSH agent (also RO ~/.ssh/config, ~/.ssh/known_hosts and ~/.ssh/*.pub), Git configuration (RO ~/.gitconfig, ~/.config/git, ~/.config/gitea-cli and ~/.config/yadm, including gt tokens and TLS material but not the yadm repository), Docker, or an external MCP server. For MCP, use the exact configured server name: {type: \"mcp\", server: \"Outline\"} for namespace mcp__Outline, not the namespace or a tool name. Known namespace aliases are resolved before approval. Optional paths are skipped when absent. Does not change execution mode or retry commands. Existing executions are unaffected.",
 		parameters: Type.Object({ resources: Type.Array(ResourceSchema, { minItems: 1, maxItems: 20 }), reason: Type.String({ minLength: 1 }) }),
 		async execute(_id, params, signal, _update, ctx) {
 			const requestGeneration = generation;
@@ -256,7 +262,7 @@ export default function environment(pi: ExtensionAPI): void {
 				ensureReady();
 				if (signal?.aborted || requestGeneration !== generation) throw new Error("aborted");
 				if (!ctx.hasUI) throw new Error("Access not granted: no approval UI is available. The user can configure access with /env.");
-				let requested = params.resources as Resource[];
+				let requested = normalizeMcpResources(params.resources as Resource[], pi.getAllTools());
 				validateResources(requested, true);
 				const choice = await ctx.ui.select(`Environment access request\n${params.reason}\n\n${requested.map(describeResource).join("\n")}\n\nSession grants; new executions only.`, ["Allow", "Adjust paths / access", "Deny"], { signal });
 				if (choice === "Adjust paths / access") {
@@ -273,6 +279,9 @@ export default function environment(pi: ExtensionAPI): void {
 					if (!await ctx.ui.confirm("Grant adjusted resources?", requested.map(describeResource).join("\n"), { signal })) return accessResult(false, [], "Denied by user.");
 				} else if (choice !== "Allow") return accessResult(false, [], "Denied by user. Do not work around this denial.");
 				if (signal?.aborted || requestGeneration !== generation) throw new Error("aborted");
+				if (JSON.stringify(normalizeMcpResources(requested, pi.getAllTools())) !== JSON.stringify(requested)) {
+					throw new Error("MCP server identities changed while awaiting approval; request access again. No resources were granted.");
+				}
 				await controls.grant(requested, true, ctx);
 				if (signal?.aborted || requestGeneration !== generation) throw new Error("aborted");
 				announced = policyKey(state);
@@ -381,16 +390,16 @@ export default function environment(pi: ExtensionAPI): void {
 		if (unsupportedTools.has(event.toolName)) return { block: true, reason: "Environment uses read/write/edit/bash; use bash for listing and searching." };
 		if (state.mode !== "bubble" || basicTools.has(event.toolName)) return;
 		const tool = pi.getAllTools().find((t) => t.name === event.toolName);
-		const namespace = tool?.namespace?.name;
-		const server = namespace?.startsWith("mcp__") ? namespace.slice(5) : event.toolName.match(/^mcp__(.*?)__/s)?.[1];
+		const server = mcpToolServer(tool ?? { name: event.toolName });
 		if (server) {
 			if (state.mcpServers.includes(server)) return;
-			return { block: true, reason: `External MCP server ${server} runs outside the local bubble. Ask the user with request_access for this MCP server; tools are not isolated merely because codemode calls them.` };
+			return { block: true, reason: mcpPermissionReason(server) };
 		}
 		if (["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"].includes(event.toolName)) {
-			const requested = (event.input as { server?: string }).server;
-			if (requested && state.mcpServers.includes(requested)) return;
-			return { block: true, reason: "Specify an authorized MCP server. Ask the user with request_access for external MCP access first." };
+			const input = event.input as { server?: string };
+			const requested = input.server && resolveMcpServer(input.server, pi.getAllTools());
+			if (requested && state.mcpServers.includes(requested)) { input.server = requested; return; }
+			return { block: true, reason: requested ? mcpPermissionReason(requested) : "Unscoped MCP resource listing is blocked. Specify one authorized configured server name in server (not its mcp__ namespace); request_access grants one server, not all MCPs." };
 		}
 		return { block: true, reason: `Tool ${event.toolName} has no Environment bubble backend. Use the four basic tools; external integrations need an explicit adapter.` };
 	});
