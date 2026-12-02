@@ -1,7 +1,10 @@
 /**
  * footer — replaces Pi's three-line footer with one dense line.
  *
- *   [session] · path · branch · usage-ext · $cost [CHnn%] ctx%/window ↻      [statuses] · model · thinking
+ *   [☎] · [session] · path · branch · usage-ext · $cost [CHnn%] ctx%/window ↻ · [◎ goal]      [statuses] · model · thinking
+ *
+ * The ☎ profile mark only appears for the telefonica agent directory and is never shrunk away.
+ * Neither is the goal status: an active goal keeps Pi working on its own, so it must stay visible.
  *
  * Healthy values stay quiet: the cache hit rate only appears when it drops, the context only
  * changes color as it nears the auto-compaction threshold, and the cost hides on subscriptions.
@@ -20,6 +23,8 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 /** Status keys shown on the left, next to the usage info, instead of with the other statuses. */
 const USAGE_STATUS_KEYS = ["aa-codex-usage"];
+/** Status keys shown at the end of the left side and never shrunk away. */
+const PINNED_STATUS_KEYS = ["goal"];
 const DEFAULT_RESERVE_TOKENS = 16_384;
 /** Context share of the compaction threshold from which the context turns to warning. */
 const CONTEXT_WARN = 0.8;
@@ -37,7 +42,7 @@ type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "
 type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: { total: number } };
 type CompactionSettings = { enabled?: boolean; reserveTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number }> };
 
-export type SegmentId = "name" | "path" | "branch" | "usage" | "stats" | "statuses" | "model" | "thinking";
+export type SegmentId = "profile" | "name" | "path" | "branch" | "usage" | "stats" | "pinned" | "statuses" | "model" | "thinking";
 /** variants[0] is the full form; later ones are more compact; "" drops the segment. */
 export type Segment = { id: SegmentId; variants: string[] };
 
@@ -261,14 +266,15 @@ export default function (pi: ExtensionAPI) {
 		const sep = theme.fg("dim", " · ");
 		const { stats, context } = sessionData(c);
 
-		// Left: session name, path, branch, usage extension, usage + context
+		// Left: profile mark, session name, path, branch, usage extension, usage + context, pinned statuses (goal)
 		const name = c.sessionManager.getSessionName();
 		const path = homePath(c.sessionManager.getCwd());
 		const branch = footerData.getGitBranch();
 		const statuses: Map<string, string> = footerData.getExtensionStatuses();
 		const usageExt = USAGE_STATUS_KEYS.map((k) => statuses.get(k)).filter(Boolean).map((s) => sanitizeStatus(s!)).join(" ");
+		const pinned = PINNED_STATUS_KEYS.map((k) => statuses.get(k)).filter(Boolean).map((s) => sanitizeStatus(s!)).join(" ");
 		const others = [...statuses.entries()]
-			.filter(([k]) => !USAGE_STATUS_KEYS.includes(k))
+			.filter(([k]) => !USAGE_STATUS_KEYS.includes(k) && !PINNED_STATUS_KEYS.includes(k))
 			.sort(([a], [b]) => a.localeCompare(b))
 			.map(([, text]) => sanitizeStatus(text))
 			.filter(Boolean)
@@ -288,11 +294,13 @@ export default function (pi: ExtensionAPI) {
 		if (hit !== undefined) extras.push(theme.fg(hit < CACHE_BAD ? "error" : "warning", `CH${Math.round(hit)}%`));
 
 		const left: Segment[] = [
+			{ id: "profile", variants: [basename(resolve(getAgentDir())) === "telefonica" ? theme.fg("accent", "☎") : ""] },
 			{ id: "name", variants: name ? [theme.bold(theme.fg("accent", name)), ""] : [""] },
 			{ id: "path", variants: [path, fishPath(path), lastDir(path)].map((p) => theme.fg("muted", p)) },
 			{ id: "branch", variants: branch ? [theme.fg("syntaxKeyword", branch), ""] : [""] },
 			{ id: "usage", variants: usageExt ? [usageExt, ""] : [""] },
 			{ id: "stats", variants: [[...extras, contextText].join(" "), contextText] },
+			{ id: "pinned", variants: [pinned] },
 		];
 
 		// Right: other statuses, model, thinking level

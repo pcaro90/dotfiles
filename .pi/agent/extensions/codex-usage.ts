@@ -9,7 +9,9 @@
  * Auto-resume: when a run ends on a usage/rate limit, waits for the reset and sends a message
  * that continues the task. The reset time comes from, in order: the most used Codex window when
  * it is (nearly) full, the 429 headers, the error text, or a 5 → 15 → 30 → 60 min backoff.
- * Any prompt typed by the user cancels it; escape-aborted runs never arm. Pi must stay open.
+ * Any prompt typed by the user cancels it, and so does an `autoresume:cancel` event on pi.events
+ * (goal emits it when the goal is paused, cleared or resumed by hand); escape-aborted runs never
+ * arm. Pi must stay open.
  *
  *   /autoresume [now|cancel|on|off]
  */
@@ -57,6 +59,7 @@ export default function codexUsage(pi: ExtensionAPI) {
 	let attempts = 0;
 	let resuming = false;
 	let runError: string | undefined;
+	let sessionCtx: ExtensionContext | undefined;
 	let headerReset: { at: number; resetAt?: number } | undefined;
 
 	const isCodex = (model: ExtensionContext["model"]) => model?.provider === "openai" || model?.provider === "openai-codex";
@@ -146,6 +149,7 @@ export default function codexUsage(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		session++;
+		sessionCtx = ctx;
 		cancel(ctx);
 		attempts = 0;
 		if (ticker) clearInterval(ticker);
@@ -157,6 +161,7 @@ export default function codexUsage(pi: ExtensionAPI) {
 	pi.on("model_select", (event, ctx) => void refreshFooter(ctx, FRESH_MS, event.model));
 	pi.on("session_shutdown", (_event, ctx) => {
 		session++;
+		sessionCtx = undefined;
 		if (ticker) clearInterval(ticker);
 		ticker = undefined;
 		cancel(ctx);
@@ -170,6 +175,13 @@ export default function codexUsage(pi: ExtensionAPI) {
 	pi.on("message_end", (event) => {
 		const message = event.message as { role?: string; stopReason?: string; errorMessage?: string };
 		if (message.role === "assistant") runError = message.stopReason === "error" ? message.errorMessage || "Unknown error" : undefined;
+	});
+	// Another extension stopped the work a resume would continue (goal: pause, clear, manual resume).
+	pi.events.on("autoresume:cancel", (data) => {
+		if (!sessionCtx) return;
+		const reason = (data as { reason?: string } | undefined)?.reason;
+		attempts = 0;
+		cancel(sessionCtx, `Auto-resume cancelled${reason ? `: ${reason}` : ""}.`);
 	});
 	pi.on("input", (event, ctx) => {
 		if (event.source === "extension") return;
