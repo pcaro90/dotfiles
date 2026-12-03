@@ -589,6 +589,11 @@ describe("extension lifecycle and UX", () => {
 		await h.commands.get("env").handler("revoke mcp Outline", h.ctx);
 		expect((await h.emit("tool_call", call))[0].block).toBe(true);
 	});
+	test("hostless in-process tools pass the bubble gate; unknown custom tools stay blocked", async () => {
+		const h = await loaded();
+		expect((await h.emit("tool_call", { toolName: "update_goal", input: { status: "complete" } }))[0]).toBeUndefined();
+		expect((await h.emit("tool_call", { toolName: "some_custom_tool", input: {} }))[0].reason).toContain("no Environment bubble backend");
+	});
 	test("hyphenated MCP servers authorize by configured name, not sanitized namespace", async () => {
 		const h = await loaded();
 		h.pi.getAllTools = () => [{ name: "mcp__dev_radius__search", namespace: { name: "mcp__dev_radius", aliases: ["dev-radius"] } }];

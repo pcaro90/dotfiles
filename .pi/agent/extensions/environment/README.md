@@ -344,8 +344,9 @@ Existing saved grants are not silently reinterpreted or widened. A legacy litera
 resolves known aliases before the user approves the configured server.
 
 This gate controls calls, **not startup of already configured MCP servers**. Pi and trusted
-extensions/stdio MCP servers remain host processes. Other unknown custom tools are blocked
-in bubble mode until an adapter is implemented. In direct/SSH mode, external integrations
+extensions/stdio MCP servers remain host processes. In-process tools that only change
+extension state (`update_goal` from the goal extension) are allowed as is. Other unknown
+custom tools are blocked in bubble mode until an adapter is implemented. In direct/SSH mode, external integrations
 retain their own normal execution environment, independently of the workspace target.
 
 ## Development

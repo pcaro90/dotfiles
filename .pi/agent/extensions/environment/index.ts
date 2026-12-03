@@ -28,6 +28,8 @@ const ResourceSchema = Type.Union([
 const interpreters = new Set(["bash", "sh", "node", "bun", "python", "python2", "python3", "ruby", "perl", "php"]);
 const basicTools = new Set(["read", "write", "edit", "bash", "codemode", "request_access", "questionnaire", "tool_search"]);
 const unsupportedTools = new Set(["grep", "find", "ls", "powershell"]);
+/** In-process tools that only change extension state and never touch the host: no adapter needed. */
+const hostlessTools = new Set(["update_goal"]);
 const artifactPattern = /^pi-(?:bash|codemode|mcp|tool|read|image)-[a-zA-Z0-9_.-]+$/;
 
 /** A routing convention, not a Bash permission parser: operators/substitutions need a separate call. */
@@ -388,7 +390,7 @@ export default function environment(pi: ExtensionAPI): void {
 	pi.on("tool_call", (event) => {
 		if (!ready && event.toolName !== "questionnaire") return { block: true, reason: failure };
 		if (unsupportedTools.has(event.toolName)) return { block: true, reason: "Environment uses read/write/edit/bash; use bash for listing and searching." };
-		if (state.mode !== "bubble" || basicTools.has(event.toolName)) return;
+		if (state.mode !== "bubble" || basicTools.has(event.toolName) || hostlessTools.has(event.toolName)) return;
 		const tool = pi.getAllTools().find((t) => t.name === event.toolName);
 		const server = mcpToolServer(tool ?? { name: event.toolName });
 		if (server) {
