@@ -273,7 +273,6 @@
     exec waybar
 
     ### Start applications
-    exec --no-startup-id swaync
     exec --no-startup-id nextcloud
 
     ### Idle
@@ -292,4 +291,8 @@
         swaymsg output HDMI-A-1 disable && \
         systemctl --user start sunshine"
 
-include /etc/sway/config.d/*
+    ### Set env variables
+    include /etc/sway/config.d/*
+
+    ### SwayNC needs WAYLAND_DISPLAY to be set
+    exec systemctl --user start swaync.service
