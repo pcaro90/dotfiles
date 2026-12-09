@@ -38,6 +38,7 @@ Inside Pi:
 /env ssh user@host:/path           Switch to SSH after checking the destination
 /env resources                    Inspect grants; select one to remove it
 /env skills                       Select skills offered in SSH mode
+/env tasks                        List background tasks; select one to stop
 /env refresh                      Apply config.json toolchain roots; retain session grants
 /env reset                        Restore default bubble policy
 ```
@@ -245,12 +246,38 @@ nonexistent socket path, and a path that is not a socket.
 Each operation uses an immutable policy snapshot and each subprocess gets a new bubble.
 Grant/revoke affects new operations only. Existing executions retain their original access.
 A Bash call is ephemeral: its PID namespace is torn down when its main shell exits, including
-background children. There is no persistent task/server manager in this version. The
+background children; use `bash_background` for long-running processes (see below). The
 filesystem project, shared `/tmp`, and session-private home preserve data between calls.
 
 The model receives actionable bubble errors. Some Bash errors cannot reliably distinguish
 an unexposed path from an actually missing file; those preserve the original error and
 explain the possibility instead of claiming a definite permission denial.
+
+## Background tasks
+
+`bash_background {command}` starts a command on the current target, with the same routing and
+policy snapshot as `bash`, and returns at once with `{id, log, target}`. `task_stop {id}` stops
+it. Both are ordinary (`direct`) tools, so codemode scripts can call them too. `bash` itself is
+unchanged.
+
+- **Log next to the process:** `/tmp/pi-task-<id>.log` on the target (host `/tmp` in bubble and
+  direct, the remote `/tmp` in SSH), mode 600. The model reads it with `bash` or `read`.
+- **Exit notification:** one `environment-task` message with the exit code, duration and last
+  20 lines, sent with `triggerTurn` and `deliverAs: "steer"`: it reaches a busy agent before its
+  next model call and starts a turn when Pi is idle. Stops requested by the model, the user or a
+  session change send none.
+- **Lifeline:** the task's stdin stays open. When it closes (`task_stop`, Pi quitting or
+  crashing, the SSH client dying) a guard on the target sends SIGTERM to the command's process
+  group and SIGKILL 3 s later. Bubble tasks are also covered by their PID namespace. Daemons that
+  leave the process group (`setsid`, double fork) escape in direct and SSH, as with `bash`. A
+  silently dropped network is only noticed when TCP gives up.
+- **Lifecycle:** Esc does not stop tasks; `/reload`, `/new`, `/resume`, fork and quitting do. At
+  most 8 run at once. They are not counted as active operations, so `/env` can change target
+  while they run; each keeps the target and grants it started with.
+- **Knowing what runs:** launches and exits are in the transcript. Before a prompt, the model gets
+  one hidden line listing the running tasks only if its last known set differs (compaction, tree
+  navigation, codemode launches, user stops, a reload). An unknown id in `task_stop` lists them.
+- **User:** the footer shows `⏵N`; `/env tasks` lists tasks and stops one.
 
 ## Model permission requests
 
@@ -389,7 +416,9 @@ bun test tests/presentation.test.ts tests/cli.test.ts
 ```
 
 For an explicitly authorized live destination, opt in from a host terminal with working
-SSH authentication (the checks only run `pwd` and `hostname`, including `host:/tmp`):
+SSH authentication. The checks run `pwd` and `hostname`, including `host:/tmp`, and start
+two short `sleep` tasks whose pid/log files under the remote `/tmp` are removed afterwards
+(`localhost` works if a local sshd accepts your key):
 
 ```sh
 PI_ENVIRONMENT_LIVE_SSH=moriapulsar bun test tests/cli.test.ts

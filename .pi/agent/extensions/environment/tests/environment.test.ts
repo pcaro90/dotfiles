@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync, existsSync, chmodSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -12,6 +12,7 @@ import { backendCapture, bubbleBackend, directBackend, parseSshTarget, privateHo
 import { runProcess, shellQuote } from "../process.js";
 import { resources } from "../ui.js";
 import { registerEnvironmentTools, bashOperations } from "../tools.js";
+import { TASK_MESSAGE, TASK_TOOLS, taskScript } from "../tasks.js";
 
 // Outside /tmp: /tmp is intentionally shared and therefore is not a valid denial fixture.
 const root = mkdtempSync(join(homedir(), ".cache/pi-environment-test-"));
@@ -716,7 +717,7 @@ describe("SSH transport without a live remote", () => {
 	test("Pi's actual jiti extension loader accepts Environment", async () => {
 		const loaded = await discoverAndLoadExtensions([join(import.meta.dir, "..")], project, join(root, "empty-agent"));
 		expect(loaded.errors).toEqual([]); expect(loaded.extensions.length).toBe(1);
-		expect([...loaded.extensions[0].tools.keys()].sort()).toEqual(["bash", "edit", "read", "request_access", "write"]);
+		expect([...loaded.extensions[0].tools.keys()].sort()).toEqual(["bash", "bash_background", "edit", "read", "request_access", "task_stop", "write"]);
 	}, 30000);
 	test("only simple direct script calls qualify for local skill execution", () => {
 		const skillRoot = join(project, "skill"); mkdirSync(join(skillRoot, "scripts"), { recursive: true });
@@ -728,4 +729,167 @@ describe("SSH transport without a live remote", () => {
 		expect(localSkillScript(`echo ${shellQuote(script)}`, [skill], project)).toBeUndefined();
 		expect(localSkillScript(`python3 ${shellQuote(script)} && touch /somewhere`, [skill], project)).toBeUndefined();
 	});
+});
+
+describe("background tasks", () => {
+	// Task logs live in the shared /tmp, outside the test root: remove the ones these tests create.
+	const logs = new Set<string>();
+	afterAll(() => { for (const log of logs) rmSync(log, { force: true }); });
+	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	const until = async (check: () => boolean | Promise<boolean>, ms = 5000) => {
+		const end = Date.now() + ms;
+		while (!(await check())) { if (Date.now() > end) throw new Error("condition not met in time"); await Bun.sleep(25); }
+	};
+	const pidFile = () => join(root, `pid-${randomUUID()}`);
+	const written = (file: string) => existsSync(file) && readFileSync(file, "utf8").endsWith("\n");
+	const readPid = (file: string) => Number(readFileSync(file, "utf8").trim());
+	const taskMessages = (h: any) => h.messages.filter((m: any) => m.message.customType === TASK_MESSAGE);
+	const withCodemode = (h: any) => {
+		createCodemodeExtension({ models: false })(h.pi);
+		h.ctx.tools = [...h.tools.values()].filter((tool) => tool.exposure !== "model-only");
+		h.ctx.executeTool = async (name: string, args: any, options: any) => {
+			const toolCall = { type: "toolCall", id: `codemode/${randomUUID()}`, name, arguments: args };
+			try { return { toolCall, result: await h.execute(name, args, options.signal), isError: false }; }
+			catch (error) { return { toolCall, result: { content: [{ type: "text", text: String(error) }] }, isError: true }; }
+		};
+	};
+
+	test("lifeline script: exit code, private log, tail on stdout", async () => {
+		const log = join(root, `task-${randomUUID()}.log`);
+		const result = await runProcess("/bin/bash", ["-c", taskScript(log, "for i in $(seq 1 30); do echo line$i; done; exit 3")], { release: new AbortController().signal });
+		expect(result.exitCode).toBe(3);
+		const lines = result.stdout.toString().trim().split("\n");
+		expect(lines.length).toBe(20); expect(lines.at(-1)).toBe("line30");
+		expect(statSync(log).mode & 0o777).toBe(0o600); expect(readFileSync(log, "utf8")).toContain("line1\n");
+		const bar = await runProcess("/bin/bash", ["-c", taskScript(log, "for i in $(seq 1 5000); do printf '\\r%05d' $i; done")], { release: new AbortController().signal });
+		expect(bar.stdout.length).toBeLessThanOrEqual(4000); expect(bar.stdout.toString()).toEndWith("\r05000");
+	});
+	test("closing the lifeline stops the whole job group; TERM-resistant jobs are killed after 3 s", async () => {
+		const pids = pidFile(), release = new AbortController();
+		const running = runProcess("/bin/bash", ["-c", taskScript(join(root, "b.log"), `sleep 300 & echo $! > ${shellQuote(pids)}; sleep 301`)], { release: release.signal });
+		await until(() => written(pids));
+		const grandchild = readPid(pids);
+		release.abort();
+		expect((await running).exitCode).toBe(143);
+		await until(() => !alive(grandchild));
+		const stubborn = new AbortController(), start = performance.now();
+		const ignoring = runProcess("/bin/bash", ["-c", taskScript(join(root, "c.log"), 'trap "" TERM; sleep 302')], { release: stubborn.signal });
+		await Bun.sleep(200); stubborn.abort();
+		expect((await ignoring).exitCode).toBe(137);
+		expect(performance.now() - start).toBeGreaterThan(2900);
+	}, 15000);
+	test("Pi dying abruptly closes the lifeline and stops the job", async () => {
+		const pids = pidFile(), script = join(root, `fake-pi-${randomUUID()}.ts`);
+		writeFileSync(script, `import { runProcess } from ${JSON.stringify(join(import.meta.dir, "../process.ts"))};
+import { taskScript } from ${JSON.stringify(join(import.meta.dir, "../tasks.ts"))};
+void runProcess("/bin/bash", ["-c", taskScript(${JSON.stringify(join(root, "d.log"))}, ${JSON.stringify(`sleep 303 & echo $! > ${shellQuote(pids)}; wait`)})], { release: new AbortController().signal });
+setInterval(() => {}, 1000);\n`);
+		const fakePiProcess = Bun.spawn(["bun", script], { stdio: ["ignore", "ignore", "inherit"] });
+		await until(() => written(pids), 10000);
+		const grandchild = readPid(pids);
+		fakePiProcess.kill("SIGKILL"); await fakePiProcess.exited;
+		await until(() => !alive(grandchild));
+	}, 20000);
+	test("bash_background runs in the bubble; task_stop ends it without notifying the model", async () => {
+		const h = await loaded();
+		// /etc/shadow exists on the host but is never mounted in the bubble (as in the boundary tests).
+		const started = await h.execute("bash_background", { command: "test -e /etc/shadow && echo visible || echo hidden; echo ready; sleep 300" });
+		const { id, log, target } = started.structuredContent;
+		expect(target).toBe(`bubble:${policy.localRoot}`); expect(log).toBe(`/tmp/pi-task-${id}.log`);
+		await until(() => existsSync(log) && readFileSync(log, "utf8").includes("ready"), 10000);
+		expect(readFileSync(log, "utf8")).toContain("hidden");
+		const stopped = await h.execute("task_stop", { id });
+		expect(stopped.structuredContent.exit_code).toBe(143); expect(stopped.structuredContent.output).toContain("ready");
+		expect(stopped.details.tasks).toBe("");
+		await Bun.sleep(50); expect(taskMessages(h)).toEqual([]);
+		rmSync(log, { force: true });
+	}, 20000);
+	test("an exit notification steers or starts a turn, once; the bubble gate allows both tools", async () => {
+		const h = await loaded();
+		for (const toolName of TASK_TOOLS) expect((await h.emit("tool_call", { toolName, input: {} }))[0]).toBeUndefined();
+		const { id, log } = (await h.execute("bash_background", { command: "echo finished $PI_SESSION_ID; exit 4" })).structuredContent;
+		await until(() => taskMessages(h).length === 1, 10000);
+		const [{ message, options }] = taskMessages(h);
+		expect(options).toEqual({ triggerTurn: true, deliverAs: "steer" });
+		expect(message.content).toContain(`Background task ${id} exited with code 4`); expect(message.content).toContain(`finished ${session}`);
+		expect(message.details.tasks).toBe("");
+		await expect(h.execute("task_stop", { id })).rejects.toThrow("No background tasks are running");
+		rmSync(log, { force: true });
+	}, 20000);
+	test("the model is reminded of running tasks only when it may have lost track", async () => {
+		const h = await loaded({ direct: true });
+		const announce = async () => (await h.emit("before_agent_start", { systemPromptOptions: { skills: [] } })).find((r: any) => r?.message?.customType === TASK_MESSAGE)?.message;
+		expect(await announce()).toBeUndefined();
+		const result = await h.execute("bash_background", { command: "sleep 300" });
+		const { id } = result.structuredContent; logs.add(result.structuredContent.log);
+		expect(h.statuses.at(-1)[1]).toContain("⏵1");
+		// Without a transcript record (as for a codemode launch) the model is told; once.
+		const first = await announce();
+		expect(first.content).toContain(`Running background tasks: ${id} (sleep 300;`); expect(first.display).toBe(false);
+		expect(await announce()).toBeUndefined();
+		h.entries.push({ type: "compaction" });
+		expect((await announce()).content).toContain(id);
+		h.entries.push({ type: "compaction" });
+		h.entries.push({ type: "message", message: { role: "toolResult", toolName: "bash_background", details: result.details } });
+		expect(await announce()).toBeUndefined();
+		// A stop from /env tasks is not in the transcript either.
+		h.ctx.ui.select = async (_title: string, options: string[]) => options[1];
+		await h.commands.get("env").handler("tasks", h.ctx);
+		expect(h.notices.at(-1)[0]).toBe(`Stopped task ${id} (exit 143).`);
+		expect(h.statuses.at(-1)[1]).not.toContain("⏵");
+		expect((await announce()).content).toBe("No background tasks are running.");
+		expect(taskMessages(h)).toEqual([]);
+	}, 20000);
+	test("codemode scripts start and stop tasks with structured results", async () => {
+		const h = await loaded();
+		withCodemode(h);
+		const code = "const t = await tools.bash_background({command:'sleep 300'}); const s = await tools.task_stop({id:t.id}); text(JSON.stringify([t.id, t.target.startsWith('bubble:'), s.exit_code]));";
+		const [id, inBubble, exitCode] = JSON.parse(text(await h.execute("codemode", { code })).match(/\[".*?\]/)![0]);
+		logs.add(`/tmp/pi-task-${id}.log`);
+		expect(id).toMatch(/^[0-9a-f]{6}$/); expect(inBubble).toBe(true); expect(exitCode).toBe(143);
+	}, 30000);
+	test("at most 8 tasks; shutdown stops all silently and the reloaded session tells the model", async () => {
+		const h = await loaded({ direct: true });
+		const files = Array.from({ length: 8 }, pidFile);
+		for (const file of files) logs.add((await h.execute("bash_background", { command: `echo $$ > ${shellQuote(file)}; exec sleep 300` })).structuredContent.log);
+		await expect(h.execute("bash_background", { command: "true" })).rejects.toThrow("Too many background tasks (8)");
+		await until(() => files.every(written));
+		const pids = files.map(readPid);
+		h.entries.push({ type: "message", message: { role: "toolResult", toolName: "bash_background", details: { tasks: "before-reload" } } });
+		await h.emit("session_shutdown", { reason: "reload" });
+		expect(h.notices.at(-1)[0]).toBe("Stopped 8 background tasks.");
+		await until(() => pids.every((pid) => !alive(pid)));
+		await Bun.sleep(100); expect(taskMessages(h)).toEqual([]);
+		const reloaded = fakePi({ direct: true }, h.entries); environment(reloaded.pi);
+		await reloaded.emit("session_start", { reason: "reload" });
+		const results = await reloaded.emit("before_agent_start", { systemPromptOptions: { skills: [] } });
+		expect(results.find((r: any) => r?.message?.customType === TASK_MESSAGE).message.content).toBe("No background tasks are running.");
+	}, 20000);
+	test("SSH routes tasks to the remote target (fixture transport)", async () => {
+		const bin = mkdtempSync(join(root, "ssh-bin-")), fake = join(bin, "ssh");
+		writeFileSync(fake, '#!/bin/bash\nexec /bin/bash -c "${@: -1}"\n'); chmodSync(fake, 0o700);
+		const previousPath = process.env.PATH; process.env.PATH = `${bin}:${previousPath}`;
+		try {
+			const h = await loaded({}, { ...policy, mode: "ssh", remote: { host: "fixture", cwd: project, home: homedir() } });
+			const { id, log, target } = (await h.execute("bash_background", { command: "pwd; sleep 300" })).structuredContent;
+			expect(target).toBe(`ssh:fixture:${project}`);
+			await until(() => existsSync(log) && readFileSync(log, "utf8").includes(project));
+			expect((await h.execute("task_stop", { id })).structuredContent.exit_code).toBe(143);
+			rmSync(log, { force: true });
+		} finally { process.env.PATH = previousPath; }
+	}, 20000);
+	test.skipIf(!process.env.PI_ENVIRONMENT_LIVE_SSH)("explicit opt-in: real sshd stops the remote job on release and when the client dies", async () => {
+		const backend = sshBackend(await resolveSshTarget(process.env.PI_ENVIRONMENT_LIVE_SSH!));
+		const probe = async (command: string) => (await backend.run(command, { timeout: 15 })).stdout.toString().trim();
+		for (const ending of ["release", "client killed"] as const) {
+			const tag = `/tmp/pi-task-live-${randomUUID().slice(0, 8)}`, release = new AbortController(), kill = new AbortController();
+			const running = backend.run(taskScript(`${tag}.log`, `sleep 300 & echo $! > ${tag}.pid; wait`), { release: release.signal, signal: kill.signal });
+			await until(async () => (await probe(`cat ${tag}.pid 2>/dev/null`)) !== "", 15000);
+			const pid = await probe(`cat ${tag}.pid`);
+			if (ending === "release") { release.abort(); expect((await running).exitCode).toBe(143); }
+			else { kill.abort(); await expect(running).rejects.toThrow("aborted"); }
+			await until(async () => (await probe(`kill -0 ${pid} 2>/dev/null && echo alive || echo gone`)) === "gone", 15000);
+			await probe(`rm -f ${tag}.log ${tag}.pid`);
+		}
+	}, 90000);
 });

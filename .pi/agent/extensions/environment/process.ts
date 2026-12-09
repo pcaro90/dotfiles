@@ -8,6 +8,8 @@ export interface RunOptions {
 	signal?: AbortSignal;
 	timeout?: number;
 	onData?: (data: Buffer) => void;
+	/** Keep stdin open as a lifeline instead of writing `input`; aborting closes it (see tasks.ts). */
+	release?: AbortSignal;
 }
 export interface RunResult { stdout: Buffer; stderr: Buffer; exitCode: number }
 export const shellQuote = (value: string): string => `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -22,10 +24,16 @@ export function runProcess(program: string, args: string[], options: RunOptions 
 		const stop = () => {
 			try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
 			// A detached descendant (setsid, daemon) may still hold the pipes; "close" must not wait for it.
-			child.stdout.destroy(); child.stderr.destroy();
+			// Closing stdin also cuts a lifeline, whose guard may live in another process group.
+			child.stdout.destroy(); child.stderr.destroy(); child.stdin.destroy();
 		};
+		const release = () => { child.stdin.end(); };
 		const timer = options.timeout && options.timeout > 0 ? setTimeout(() => { timedOut = true; stop(); }, options.timeout * 1000) : undefined;
-		const cleanup = () => { if (timer) clearTimeout(timer); options.signal?.removeEventListener("abort", stop); };
+		const cleanup = () => {
+			if (timer) clearTimeout(timer);
+			options.signal?.removeEventListener("abort", stop); options.release?.removeEventListener("abort", release);
+			child.stdin.destroy();
+		};
 		options.signal?.addEventListener("abort", stop, { once: true });
 		// Cover an abort between the initial check and listener registration.
 		if (options.signal?.aborted) stop();
@@ -39,7 +47,9 @@ export function runProcess(program: string, args: string[], options: RunOptions 
 			else if (timedOut) reject(new Error(`timeout:${options.timeout}`));
 			else resolve({ stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), exitCode: code ?? 128 + (signal ? constants.signals[signal] ?? 1 : 1) });
 		});
-		child.stdin.end(options.input);
+		if (!options.release) child.stdin.end(options.input);
+		else if (options.release.aborted) release();
+		else options.release.addEventListener("abort", release, { once: true });
 	});
 }
 export function checked(result: RunResult, context: string): Buffer {

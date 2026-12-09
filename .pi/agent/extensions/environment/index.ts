@@ -13,7 +13,8 @@ import {
 	STATE_ENTRY, MESSAGE_TYPE, initialState, restoreState, applyResource, canonicalPath, commandWords, expandPath,
 	describeResource, footerStatus, fullStatus, inside, policyKey, refreshReadProfile, stateMessage, summary, type EnvironmentState, type Mode, type Resource,
 } from "./state.js";
-import { bashOperations, registerEnvironmentTools } from "./tools.js";
+import { bashOperations, registerEnvironmentTools, type ToolRouter } from "./tools.js";
+import { registerTasks, TASK_TOOLS } from "./tasks.js";
 import { environmentPanel, resourcePanel, skillsPanel, type Controls } from "./ui.js";
 import { renderEnvironmentMessage } from "./presentation.js";
 import { mcpToolServer, normalizeMcpResources, mcpPermissionReason, resolveMcpServer } from "./mcp.js";
@@ -26,7 +27,7 @@ const ResourceSchema = Type.Union([
 	Type.Object({ type: Type.Literal("mcp"), server: Type.String({ minLength: 1, pattern: "^[A-Za-z0-9_-]+$", description: "Exact configured MCP server name, e.g. Outline for namespace mcp__Outline. Known namespace aliases are resolved before approval." }) }),
 ]);
 const interpreters = new Set(["bash", "sh", "node", "bun", "python", "python2", "python3", "ruby", "perl", "php"]);
-const basicTools = new Set(["read", "write", "edit", "bash", "codemode", "request_access", "questionnaire", "tool_search"]);
+const basicTools = new Set(["read", "write", "edit", "bash", ...TASK_TOOLS, "codemode", "request_access", "questionnaire", "tool_search"]);
 const unsupportedTools = new Set(["grep", "find", "ls", "powershell"]);
 /** In-process tools that only change extension state and never touch the host: no adapter needed. */
 const hostlessTools = new Set(["update_goal"]);
@@ -111,9 +112,12 @@ export default function environment(pi: ExtensionAPI): void {
 		return localBubble();
 	};
 	const track = async <T>(run: () => Promise<T>): Promise<T> => { inFlight++; try { return await run(); } finally { inFlight--; } };
+	let statusCtx: ExtensionContext | undefined;
 	const status = (ctx: ExtensionContext) => {
+		statusCtx = ctx;
 		const color = !ready ? "error" : state.mode === "direct" ? "warning" : "accent";
-		ctx.ui.setStatus("environment", ctx.ui.theme.fg(color, footerStatus(state, ready)));
+		const running = tasks.count() ? ` ⏵${tasks.count()}` : "";
+		ctx.ui.setStatus("environment", ctx.ui.theme.fg(color, footerStatus(state, ready) + running));
 	};
 	const restoreAnnouncement = (ctx: ExtensionContext) => {
 		announced = undefined;
@@ -220,7 +224,7 @@ export default function environment(pi: ExtensionAPI): void {
 		await controls.setMode(state.mode === "bubble" ? "direct" : "bubble", ctx);
 	});
 
-	registerEnvironmentTools(pi, {
+	const router: ToolRouter = {
 		localRoot: () => state.localRoot, backend, track,
 		file(path, mutation) {
 			ensureReady();
@@ -251,7 +255,8 @@ export default function environment(pi: ExtensionAPI): void {
 			}
 			return backend();
 		},
-	});
+	};
+	registerEnvironmentTools(pi, router);
 	pi.on("user_bash", () => ({ operations: bashOperations(backend(), track) }));
 
 	pi.registerTool({
@@ -298,7 +303,7 @@ export default function environment(pi: ExtensionAPI): void {
 	pi.registerCommand("env", {
 		description: "Environment: execution target, bubble resources, and SSH skills",
 		getArgumentCompletions(prefix) {
-			return ["status", "bubble", "direct", "ssh", "resources", "allow", "revoke", "skills", "refresh", "reset"].filter((s) => s.startsWith(prefix)).map((value) => ({ value, label: value }));
+			return ["status", "bubble", "direct", "ssh", "resources", "allow", "revoke", "skills", "tasks", "refresh", "reset"].filter((s) => s.startsWith(prefix)).map((value) => ({ value, label: value }));
 		},
 		async handler(args, ctx) {
 			try {
@@ -312,6 +317,7 @@ export default function environment(pi: ExtensionAPI): void {
 					commit(candidate, ctx); return;
 				}
 				if (action === "refresh") { await controls.refreshProfile(ctx); return; }
+				if (action === "tasks") { await tasks.panel(ctx); return; }
 				if (action === "bubble" || action === "direct" || action === "ssh") { await controls.setMode(action, ctx, rest.join(" ") || undefined); return; }
 				if (!["", "status", "resources", "allow", "revoke"].includes(action ?? "")) ensureReady();
 				if (!action) await environmentPanel(controls, ctx);
@@ -328,7 +334,7 @@ export default function environment(pi: ExtensionAPI): void {
 					else if (kind === "mcp" && value.length === 1) resource = { type: "mcp", server: value[0] };
 					else throw new Error("Usage: /env allow|revoke ro|rw PATH | ssh-agent | git-config | docker | mcp SERVER");
 					await controls.grant([resource], action === "allow", ctx);
-				} else throw new Error("Usage: /env [status|bubble|direct|ssh HOST[:PATH]|resources|allow|revoke|skills|refresh|reset]");
+				} else throw new Error("Usage: /env [status|bubble|direct|ssh HOST[:PATH]|resources|allow|revoke|skills|tasks|refresh|reset]");
 			} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
 		},
 	});
@@ -353,7 +359,7 @@ export default function environment(pi: ExtensionAPI): void {
 			ready = true; failure = "";
 			pi.appendEntry(STATE_ENTRY, structuredClone(state));
 			// Only remove unsupported built-ins; do not confuse codemode/deferred exposure with an inactive permission.
-			pi.setActiveTools([...new Set([...pi.getActiveTools().filter((name) => !unsupportedTools.has(name)), "read", "write", "edit", "bash", "codemode", "request_access"])]);
+			pi.setActiveTools([...new Set([...pi.getActiveTools().filter((name) => !unsupportedTools.has(name)), "read", "write", "edit", "bash", ...TASK_TOOLS, "codemode", "request_access"])]);
 		} catch (error) {
 			failure = `Environment initialization failed; execution is blocked, with no local fallback. ${error instanceof Error ? error.message : String(error)}`;
 			ctx.ui.notify(failure, "error");
@@ -370,7 +376,11 @@ export default function environment(pi: ExtensionAPI): void {
 		status(ctx);
 	});
 	pi.on("session_compact", () => { announced = undefined; });
-	pi.on("session_shutdown", () => { generation++; ready = false; });
+	pi.on("session_shutdown", (_event, ctx) => {
+		generation++; ready = false;
+		const stopped = tasks.shutdown();
+		if (stopped) ctx.ui.notify(`Stopped ${stopped} background task${stopped === 1 ? "" : "s"}.`, "info");
+	});
 	pi.on("before_agent_start", (event) => {
 		allSkills = event.systemPromptOptions.skills ?? [];
 		if (ready) materializeSshSkills();
@@ -405,6 +415,10 @@ export default function environment(pi: ExtensionAPI): void {
 		}
 		return { block: true, reason: `Tool ${event.toolName} has no Environment bubble backend. Use the four basic tools; external integrations need an explicit adapter.` };
 	});
+	// Registered last so the Environment snapshot precedes any task reminder. Background tasks
+	// are not counted in inFlight: they keep their own policy snapshot and must not block /env
+	// target changes for hours.
+	const tasks = registerTasks(pi, { backend: (command) => router.bash(command), changed: () => { if (statusCtx) status(statusCtx); } });
 }
 function accessResult(granted: boolean, resources: Resource[], message: string, policy?: string) {
 	return { content: [{ type: "text" as const, text: message + (resources.length ? `\n${resources.map(describeResource).join("\n")}` : "") }], details: { granted, resources, ...(policy ? { policy } : {}) } };
