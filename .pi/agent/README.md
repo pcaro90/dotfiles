@@ -35,6 +35,14 @@
 | [questionnaire](extensions/questionnaire.ts)           | Unified tool for asking the user single or multiple questions. Single questions show a simple option list; multiple questions use a tab-bar interface. Supports free-text "Type something" answers and renders formatted tool calls/results. Sourced from [Pi examples](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/questionnaire.ts).                                                                                                                                                                                                                                                                                                                                                                            |
 | [environment](extensions/environment/)                 | Unified execution environment: local Bubblewrap (default), unrestricted local execution (`--direct`), or SSH (`--ssh user@host[:/path]`). Routes the four basic tools, `!`, and calls from `codemode`; `bash_background`/`task_stop` run long-lived commands on the same target and notify the model when they exit. `/env` manages targets, resource grants, SSH skills and background tasks. `request_access` asks for session-persisted path, SSH-agent, Docker or external MCP access. Keeps local AGENTS.md instructions and never replaces the full system prompt. Replaces `ssh` and `working-mode`; see its README for commands and limits.                                                                                                                                                                                                                                           |
 
+## Tests
+
+`extensions/test.sh` type-checks every extension and runs all extension tests against the
+installed Pi (found through the `pi` command, or `PI_PACKAGE_DIR`), so a Pi upgrade that changes
+an API shows up there. It needs environment's dev dependencies for TypeScript:
+`cd extensions/environment && bun install --ignore-scripts --frozen-lockfile`. Tests use
+synthetic data only: no real hosts, accounts, paths or tokens.
+
 ## Human Setup Notes
 
 ### web-search
