@@ -18,7 +18,8 @@
  * `/btw` opens the side chat, `/btw <question>` asks right away. Esc closes it; with a thread
  * it offers to keep it, inject a summary into the main chat (summarized as one more cached BTW
  * turn) or discard it; `/btw inject` and `/btw reset` do the same without the overlay. The
- * thread is stored with `appendEntry`, outside the model context.
+ * thread is stored with `appendEntry`, outside the model context. Each request's usage is
+ * recorded with `appendUsage` (kind "btw"), so the footer cost and /session include BTW.
  *
  * BTW prompts: `/btw /<name> [args]` (also typed in the overlay) expands `<agentDir>/btw-prompts/<name>.md`,
  * which uses the prompt template format (frontmatter `description`/`argument-hint`, `$1`, `$@`,
@@ -338,7 +339,7 @@ export default function btw(pi: ExtensionAPI) {
 		else if (level !== "info") console.error(message);
 	};
 
-	function markdown(text: string, width: number): string[] {
+	function markdown(text: string, width: number): readonly string[] {
 		try {
 			return new Markdown(text, 0, 0, mdTheme).render(width);
 		} catch {
@@ -385,6 +386,9 @@ export default function btw(pi: ExtensionAPI) {
 			}
 			const response = await stream.result();
 			addUsage(usage, response.usage);
+			if (response.usage.totalTokens > 0 || response.usage.cost.total > 0) {
+				pi.appendUsage({ kind: "btw", provider: response.provider, model: response.model, usage: response.usage });
+			}
 			if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error(response.errorMessage || `BTW request ${response.stopReason}.`);
 			messages.push(response);
 			const calls = response.content.filter((part) => part.type === "toolCall");
