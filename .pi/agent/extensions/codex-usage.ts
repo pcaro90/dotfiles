@@ -11,7 +11,8 @@
  * it is (nearly) full, the 429 headers, the error text, or a 5 → 15 → 30 → 60 min backoff.
  * Any prompt typed by the user cancels it, and so does an `autoresume:cancel` event on pi.events
  * (goal emits it when the goal is paused, cleared or resumed by hand); escape-aborted runs never
- * arm. Pi must stay open.
+ * arm. A run that another extension starts meanwhile (a background task's exit message) and that
+ * hits the limit again keeps the pending schedule. Pi must stay open.
  *
  *   /autoresume [now|cancel|on|off]
  */
@@ -194,7 +195,10 @@ export default function codexUsage(pi: ExtensionAPI) {
 		resuming = false;
 		const recentHeaders = !!headerReset && Date.now() - headerReset.at < HEADER_FRESH_MS;
 		if (!event.aborted && !error && wasResuming) attempts = 0;
-		if (!event.aborted && error && enabled && (ctx.mode === "tui" || ctx.mode === "rpc") && (isQuotaError(error) || recentHeaders)) void arm(ctx, error);
+		// While a resume is pending, only the resume itself reschedules: another extension's run that
+		// hits the limit again must not stretch the backoff or repeat the notice.
+		const keepSchedule = !!pending && !wasResuming;
+		if (!event.aborted && error && enabled && !keepSchedule && (ctx.mode === "tui" || ctx.mode === "rpc") && (isQuotaError(error) || recentHeaders)) void arm(ctx, error);
 		void refreshFooter(ctx, FRESH_MS);
 	});
 
