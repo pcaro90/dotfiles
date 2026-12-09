@@ -173,14 +173,45 @@ test("token budget exhaustion stops continuation", async () => {
 	expect(app.current().status).toBe("budgetLimited");
 });
 
-for (const [error, status] of [["429 Too Many Requests", "usageLimited"], ["Connection failed", "blocked"]]) {
-	test(`failed run stops with ${status}`, async () => {
+for (const error of ["429 Too Many Requests", "Connection failed"]) {
+	test(`a failed run (${error}) stops the goal as failed, whatever the cause`, async () => {
 		const app = await active();
 		await app.reply(false, "error", error);
 		expect((await app.boundary({ outcome: "error" }))?.continue).not.toBe(true);
-		expect(app.current().status).toBe(status);
+		expect(app.current().status).toBe("failed");
 	});
 }
+
+const autoResume = (app: ReturnType<typeof setup>) => app.emit("before_agent_start", {
+	messageType: "custom", message: { customType: "auto-resume" }, systemPromptOptions: { sections: {}, selectedTools: [] },
+});
+
+test("an auto-resume message reactivates a failed goal, never a paused or model-blocked one", async () => {
+	const failed = await active();
+	await failed.reply(false, "error", "usage limit reached");
+	await failed.boundary({ outcome: "error" });
+	await failed.settled();
+	await autoResume(failed);
+	expect(failed.current().status).toBe("active");
+
+	const paused = await active();
+	await paused.command("pause");
+	await autoResume(paused);
+	expect(paused.current().status).toBe("paused");
+
+	const blocked = await active();
+	await blocked.tools.get("update_goal").execute("update", { status: "blocked" }, undefined, undefined, { ...blocked, hasUI: false });
+	await autoResume(blocked);
+	expect(blocked.current().status).toBe("blocked");
+});
+
+test("goals saved as usageLimited by earlier versions restore as failed", async () => {
+	const app = setup();
+	app.sm.appendCustomEntry("goal", { version: 1, goal: { id: "legacy", objective: "Finish it.", status: "usageLimited", tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 } });
+	await app.emit("session_start");
+	await autoResume(app);
+	expect(app.current()).toMatchObject({ id: "legacy", status: "active" });
+});
 
 for (const status of ["complete", "blocked"]) {
 	test(`update_goal ${status} stops continuation`, async () => {

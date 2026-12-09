@@ -19,11 +19,12 @@
  * start and /tree. Time counts while runs are active; tokens are the uncached input, cache
  * writes and output of each assistant reply while the goal is active.
  *
- * Usage limits: a run that fails on a quota error (same test as codex-usage, or a 429 in that
- * run) leaves the goal "usageLimited"; codex-usage's auto-resume message reactivates it. Any
- * other error leaves it "blocked". Pausing, clearing or resuming the goal by hand emits
- * `autoresume:cancel` so a pending codex-usage resume does not run on its own. Esc pauses
- * the goal. Three consecutive goal runs without a tool call also pause it, so a model that
+ * Errors: a run that fails leaves the goal "failed", whatever the cause; /goal resume continues
+ * it. goal knows nothing about quotas: an extension that waits for a usage limit to reset (such
+ * as codex-usage) continues the work with an `auto-resume` message, which also reactivates a
+ * failed goal. Pausing, clearing or resuming the goal by hand emits `autoresume:cancel` so such a
+ * pending resume does not run on its own. Both contracts do nothing when that extension is absent.
+ * Esc pauses the goal. Three consecutive goal runs without a tool call also pause it, so a model that
  * only talks cannot loop forever.
  *
  * Background tasks (environment's bash_background): a run that ends without tool calls while
@@ -38,7 +39,6 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { isQuotaError } from "./codex-usage.js";
 
 const STATE_TYPE = "goal";
 const CONTINUE_TYPE = "goal-continuation";
@@ -48,7 +48,7 @@ const TOOL = "update_goal";
 const MAX_OBJECTIVE_CHARS = 4_000;
 const MAX_IDLE_RUNS = 3;
 
-type GoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
+type GoalStatus = "active" | "paused" | "blocked" | "failed" | "budgetLimited" | "complete";
 
 export interface Goal {
 	id: string;
@@ -128,12 +128,14 @@ function normalizeGoal(value: unknown): Goal | null {
 	if (!value || typeof value !== "object") return null;
 	const raw = value as Partial<Goal>;
 	if (typeof raw.objective !== "string" || !raw.objective.trim() || typeof raw.id !== "string") return null;
-	const statuses: GoalStatus[] = ["active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"];
+	const statuses: GoalStatus[] = ["active", "paused", "blocked", "failed", "budgetLimited", "complete"];
+	// Before "failed", a run stopped by a usage limit was saved as "usageLimited".
+	const status = raw.status === ("usageLimited" as GoalStatus) ? "failed" : raw.status;
 	const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
 	return {
 		id: raw.id,
 		objective: raw.objective,
-		status: statuses.includes(raw.status as GoalStatus) ? (raw.status as GoalStatus) : "paused",
+		status: statuses.includes(status as GoalStatus) ? (status as GoalStatus) : "paused",
 		tokenBudget: count(raw.tokenBudget) || undefined,
 		tokensUsed: count(raw.tokensUsed),
 		timeUsedSeconds: count(raw.timeUsedSeconds),
@@ -146,7 +148,7 @@ const STATUS_LABEL: Record<GoalStatus, string> = {
 	active: "active",
 	paused: "paused",
 	blocked: "blocked",
-	usageLimited: "stopped by usage limits",
+	failed: "stopped by an error",
 	budgetLimited: "token budget reached",
 	complete: "complete",
 };
@@ -195,7 +197,6 @@ export default function goalExtension(pi: ExtensionAPI) {
 	let goal: Goal | null = null;
 	let runStartedAt: number | null = null;
 	let runError: string | undefined;
-	let runSaw429 = false;
 	let runToolCalls = 0;
 	let idleRuns = 0;
 	/** Goal whose <goal> section and update_goal the current run started with, if any. */
@@ -243,7 +244,7 @@ export default function goalExtension(pi: ExtensionAPI) {
 			active: ["accent", waiting ? "◎ waiting" : g.tokenBudget ? `◎ ${formatTokens(g.tokensUsed)}/${formatTokens(g.tokenBudget)}` : "◎ goal"],
 			paused: ["warning", "◎ paused"],
 			blocked: ["warning", "◎ blocked"],
-			usageLimited: ["warning", "◎ quota"],
+			failed: ["warning", "◎ failed"],
 			budgetLimited: ["warning", "◎ budget"],
 			complete: ["success", "◎ done"],
 		};
@@ -269,7 +270,7 @@ export default function goalExtension(pi: ExtensionAPI) {
 		if (status === "complete") showDone = true;
 	}
 
-	/** Stops a pending codex-usage auto-resume: the user changed the goal by hand. */
+	/** Stops a pending auto-resume (codex-usage, if loaded): the user changed the goal by hand. */
 	function cancelAutoResume(reason: string) {
 		pi.events.emit("autoresume:cancel", { reason });
 	}
@@ -327,10 +328,10 @@ export default function goalExtension(pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		sessionCtx = ctx;
-		// codex-usage's auto-resume continues the run a usage limit interrupted: the goal resumes with it.
-		if (event.messageType === "custom" && event.message.customType === "auto-resume" && goal?.status === "usageLimited") {
+		// An auto-resume message continues the work an error interrupted: the goal resumes with it.
+		if (event.messageType === "custom" && event.message.customType === "auto-resume" && goal?.status === "failed") {
 			setStatus("active");
-			persist(card("Goal resumed after usage limit", "accent"));
+			persist(card("Goal resumed automatically", "accent"));
 		}
 		if (showDone) {
 			showDone = false;
@@ -358,13 +359,8 @@ export default function goalExtension(pi: ExtensionAPI) {
 	pi.on("agent_start", async () => {
 		waiting = false;
 		runError = undefined;
-		runSaw429 = false;
 		runToolCalls = 0;
 		runStartedAt = goal?.status === "active" ? Date.now() : null;
-	});
-
-	pi.on("after_provider_response", async (event) => {
-		if (event.status === 429) runSaw429 = true;
 	});
 
 	pi.on("message_end", async (event, ctx) => {
@@ -404,12 +400,8 @@ export default function goalExtension(pi: ExtensionAPI) {
 		};
 
 		if (event.outcome === "error" || runError) {
-			const quota = runSaw429 || (runError !== undefined && isQuotaError(runError));
-			setStatus(quota ? "usageLimited" : "blocked");
-			const why = quota
-				? "The run hit a usage limit. If codex-usage auto-resume is on, the goal continues when the quota resets; otherwise use /goal resume."
-				: `The run failed: ${runError ?? "unknown error"}. Fix the cause and use /goal resume.`;
-			return settle(card(quota ? "Goal stopped by usage limits" : "Goal blocked by an error", "warning", why));
+			setStatus("failed");
+			return settle(card("Goal stopped by an error", "warning", `The run failed: ${runError ?? "unknown error"}. Use /goal resume to continue.`));
 		}
 		if (goal.tokenBudget && goal.tokensUsed >= goal.tokenBudget) {
 			setStatus("budgetLimited");
