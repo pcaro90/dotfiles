@@ -12,7 +12,7 @@ import { backendCapture, bubbleBackend, directBackend, parseSshTarget, privateHo
 import { runProcess, shellQuote } from "../process.js";
 import { resources } from "../ui.js";
 import { registerEnvironmentTools, bashOperations } from "../tools.js";
-import { TASK_MESSAGE, TASK_TOOLS, taskScript } from "../tasks.js";
+import { TASK_MESSAGE, TASK_TOOLS, TASKS_EVENT, taskScript } from "../tasks.js";
 
 // Outside /tmp: /tmp is intentionally shared and therefore is not a valid denial fixture.
 const root = mkdtempSync(join(homedir(), ".cache/pi-environment-test-"));
@@ -33,7 +33,7 @@ afterAll(() => {
 
 function fakePi(flags: Record<string, any> = {}, entries: any[] = []) {
 	const tools = new Map<string, any>(), commands = new Map<string, any>(), hooks = new Map<string, any[]>(), shortcuts = new Map<string, any>();
-	const messages: any[] = [], notices: any[] = [], statuses: any[] = [];
+	const messages: any[] = [], notices: any[] = [], statuses: any[] = [], events: any[] = [];
 	let active = ["read", "write", "edit", "bash", "grep", "find", "ls", "questionnaire", "codemode"];
 	const pi: any = {
 		registerFlag() {}, registerMessageRenderer() {}, getFlag: (name: string) => flags[name], registerTool: (tool: any) => tools.set(tool.name, tool),
@@ -44,6 +44,7 @@ function fakePi(flags: Record<string, any> = {}, entries: any[] = []) {
 		sendMessage: (message: any, options: any) => messages.push({ message, options }),
 		getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; },
 		getAllTools: () => [...tools.values()].map((t) => ({ ...t })),
+		events: { emit: (name: string, data: unknown) => events.push({ name, data }), on() {} },
 	};
 	const ctx: any = {
 		cwd: project, mode: "tui", hasUI: true, isIdle: () => true,
@@ -65,7 +66,7 @@ function fakePi(flags: Record<string, any> = {}, entries: any[] = []) {
 		if (blocked) throw new Error(blocked.reason);
 		return tools.get(name).execute(randomUUID(), input, signal, undefined, ctx);
 	};
-	return { pi, ctx, tools, commands, shortcuts, emit, execute, entries, messages, notices, statuses, active: () => active };
+	return { pi, ctx, tools, commands, shortcuts, emit, execute, entries, messages, notices, statuses, events, active: () => active };
 }
 async function loaded(flags: Record<string, any> = {}, saved = policy) {
 	const harness = fakePi(flags, [{ type: "custom", customType: STATE_ENTRY, data: structuredClone(saved) }]);
@@ -839,6 +840,7 @@ setInterval(() => {}, 1000);\n`);
 		expect(h.statuses.at(-1)[1]).not.toContain("⏵");
 		expect((await announce()).content).toBe("No background tasks are running.");
 		expect(taskMessages(h)).toEqual([]);
+		expect(h.events).toEqual([{ name: TASKS_EVENT, data: { running: 1 } }, { name: TASKS_EVENT, data: { running: 0 } }]);
 	}, 20000);
 	test("codemode scripts start and stop tasks with structured results", async () => {
 		const h = await loaded();

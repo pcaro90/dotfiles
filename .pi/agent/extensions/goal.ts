@@ -26,6 +26,11 @@
  * the goal. Three consecutive goal runs without a tool call also pause it, so a model that
  * only talks cannot loop forever.
  *
+ * Background tasks (environment's bash_background): a run that ends without tool calls while
+ * tasks still run is waiting for them. The goal then does not continue nor count the run as
+ * idle; the task's exit message starts the next run. The footer shows "◎ waiting". A task that
+ * never exits (a dev server) leaves the goal waiting until the user writes or stops it.
+ *
  *   /goal [objective | edit | pause | resume | clear | budget <tokens|off>]
  */
 import { randomUUID } from "node:crypto";
@@ -202,6 +207,10 @@ export default function goalExtension(pi: ExtensionAPI) {
 	/** A completed goal shows "◎ done" until the next run starts. */
 	let showDone = false;
 	let sessionCtx: ExtensionContext | undefined;
+	/** Running background tasks, from environment's "environment:tasks" event. */
+	let backgroundTasks = 0;
+	/** The last run ended waiting for background tasks: no continuation until one exits. */
+	let waiting = false;
 
 	const now = () => Math.floor(Date.now() / 1000);
 
@@ -231,7 +240,7 @@ export default function goalExtension(pi: ExtensionAPI) {
 		const g = snapshot();
 		if (!g || (g.status === "complete" && !showDone)) return ctx.ui.setStatus(STATUS_KEY, undefined);
 		const text: Record<GoalStatus, [Parameters<Theme["fg"]>[0], string]> = {
-			active: ["accent", g.tokenBudget ? `◎ ${formatTokens(g.tokensUsed)}/${formatTokens(g.tokenBudget)}` : "◎ goal"],
+			active: ["accent", waiting ? "◎ waiting" : g.tokenBudget ? `◎ ${formatTokens(g.tokensUsed)}/${formatTokens(g.tokenBudget)}` : "◎ goal"],
 			paused: ["warning", "◎ paused"],
 			blocked: ["warning", "◎ blocked"],
 			usageLimited: ["warning", "◎ quota"],
@@ -306,6 +315,7 @@ export default function goalExtension(pi: ExtensionAPI) {
 		sectionStale = false;
 		pendingStart = null;
 		showDone = false;
+		waiting = false;
 		for (const e of ctx.sessionManager.getBranch()) {
 			if (e.type === "custom" && e.customType === STATE_TYPE) goal = normalizeGoal((e.data as GoalEntry | undefined)?.goal);
 		}
@@ -341,7 +351,12 @@ export default function goalExtension(pi: ExtensionAPI) {
 		updateStatus(ctx);
 	});
 
+	pi.events.on("environment:tasks", (data) => {
+		backgroundTasks = (data as { running?: number } | undefined)?.running ?? 0;
+	});
+
 	pi.on("agent_start", async () => {
+		waiting = false;
 		runError = undefined;
 		runSaw429 = false;
 		runToolCalls = 0;
@@ -375,7 +390,8 @@ export default function goalExtension(pi: ExtensionAPI) {
 	pi.on("agent_end", async () => {
 		accountTime();
 		runStartedAt = null;
-		if (goal?.status === "active") idleRuns = runToolCalls > 0 ? 0 : idleRuns + 1;
+		// Waiting for background tasks is not idling: their exit message continues the goal.
+		if (goal?.status === "active") idleRuns = runToolCalls > 0 ? 0 : backgroundTasks > 0 ? idleRuns : idleRuns + 1;
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
@@ -406,6 +422,10 @@ export default function goalExtension(pi: ExtensionAPI) {
 		// A goal set or resumed during this run lacks its section and tool here: /goal starts a fresh
 		// run once Pi is idle instead (startRun).
 		if (sectionGoalId !== goal.id || event.context.pendingMessages.length > 0) return settle();
+		if (runToolCalls === 0 && backgroundTasks > 0) {
+			waiting = true;
+			return settle();
+		}
 		// canContinue describes the context BEFORE our drafts: it is normally false after an
 		// assistant's final reply. Our custom_message below supplies the user-role context
 		// needed to continue; Pi validates canContinue again after committing the drafts.

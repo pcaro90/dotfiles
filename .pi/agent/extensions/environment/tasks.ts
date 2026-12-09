@@ -9,6 +9,8 @@ import { shellQuote as q } from "./process.js";
 
 export const TASK_MESSAGE = "environment-task";
 export const TASK_TOOLS = ["bash_background", "task_stop"];
+/** pi.events channel with `{ running }` whenever the running set changes (goal waits on it). */
+export const TASKS_EVENT = "environment:tasks";
 const MAX_TASKS = 8, TAIL_LINES = 20, TAIL_BYTES = 4000, HARD_STOP_MS = 10_000;
 
 /**
@@ -75,13 +77,14 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 	const tasks = new Map<string, Task>();
 	let generation = 0;
 	const key = () => [...tasks.keys()].sort().join(",");
+	const changed = () => { host.changed(); pi.events.emit(TASKS_EVENT, { running: tasks.size }); };
 	const describe = (t: Task) => `${t.id} (${short(t.command)}; ${duration(Date.now() - t.started)}; log ${t.log} on ${t.target})`;
 	const running = () => tasks.size ? `Running background tasks: ${[...tasks.values()].map(describe).join("; ")}.` : "No background tasks are running.";
 
 	const finish = (task: Task, { code, output }: Outcome, taskGeneration: number) => {
 		tasks.delete(task.id);
 		if (taskGeneration !== generation) return;
-		host.changed();
+		changed();
 		if (task.stopped) return;
 		const elapsed = duration(Date.now() - task.started);
 		const tail = code === null ? "" : output.trimEnd() ? `\nLast output:\n${output.trimEnd()}` : "\nNo output.";
@@ -133,7 +136,7 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 				.then((r): Outcome => ({ code: r.exitCode, output: r.stdout.toString() }), (e): Outcome => ({ code: null, output: e instanceof Error ? e.message : String(e) }));
 			const task: Task = { id, command: params.command, target: backend.key, log, started: Date.now(), release, kill, result };
 			tasks.set(id, task);
-			host.changed();
+			changed();
 			void result.then((outcome) => finish(task, outcome, taskGeneration));
 			return {
 				content: [{ type: "text", text: `Started background task ${id} on ${backend.key}. Log: ${log} (on that target). You will get a message when it exits.` }],
@@ -189,6 +192,7 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 			const count = tasks.size;
 			for (const task of tasks.values()) { task.stopped = true; task.release.abort(); }
 			tasks.clear();
+			if (count) pi.events.emit(TASKS_EVENT, { running: 0 });
 			return count;
 		},
 	};
