@@ -138,7 +138,8 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 			return {
 				content: [{ type: "text", text: `Started background task ${id} on ${backend.key}. Log: ${log} (on that target). You will get a message when it exits.` }],
 				structuredContent: { id, log, target: backend.key },
-				details: { tasks: key() },
+				// Session records keep details, not structuredContent: renderers read the id here.
+				details: { id, tasks: key() },
 			};
 		},
 		renderCall(args, theme) { return new Text(theme.fg("toolTitle", "bash_background ") + theme.fg("muted", args.command ?? ""), 0, 0); },
@@ -157,7 +158,7 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 			return {
 				content: [{ type: "text", text: `Stopped background task ${task.id} (${code === null ? output.trim() : `exit code ${code}`}).${tail}` }],
 				structuredContent: { id: task.id, exit_code: code, output: code === null ? "" : output },
-				details: { tasks: key() },
+				details: { id: task.id, exit_code: code, tasks: key() },
 			};
 		},
 		renderCall(args, theme) { return new Text(theme.fg("toolTitle", "task_stop ") + theme.fg("muted", args.id ?? ""), 0, 0); },

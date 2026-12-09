@@ -5,7 +5,7 @@ export type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>
 
 export const TIMINGS_ENTRY = "compact-tools:timings";
 export const SETTINGS_ENTRY = "compact-tools:settings";
-const BUILT_INS = new Set(["read", "bash", "edit", "write", "codemode", "tool_search"]);
+const BUILT_INS = new Set(["read", "bash", "edit", "write", "codemode", "tool_search", "bash_background", "task_stop"]);
 const TIMED_TOOLS = new Set(["bash", "codemode"]);
 const IMAGE_PATH = /\.(png|jpe?g|gif|webp|bmp)(?:$|[?#])/i;
 

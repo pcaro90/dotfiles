@@ -236,6 +236,27 @@ test("MCP tools get compact rows and retain complete generic arguments and resul
 	assert.ok(expanded.includes("FULL_MCP_RESULT"));
 });
 
+test("background task tools get short titles, the task id and the exit code, also after a reload", async () => {
+	const started = { ...result("Started background task 0a1b2c."), details: { id: "0a1b2c", tasks: "0a1b2c" } };
+	const stopped = { ...result("Stopped background task 0a1b2c (exit code 143)."), details: { id: "0a1b2c", exit_code: 143, tasks: "" } };
+	const calls = [call("bg", "bash_background", { command: "# dev server\nnpm run dev" }), call("stop", "task_stop", { id: "0a1b2c" })];
+	const h = harness(); await h.ready;
+	await h.message(calls);
+	await h.finish("bg", started); await h.finish("stop", stopped);
+	const live = plain(h.snapshot());
+	assert.equal(live.length, 3, "one block with both rows");
+	assert.match(live[1], /⏵ bash .*npm run dev.*s:2 0a1b2c/);
+	assert.match(live[2], /⏵ stop .*0a1b2c.*exit:143/);
+	const message = assistant(calls);
+	const restored = harness([
+		{ type: "message", message },
+		...[["bg", "bash_background", started], ["stop", "task_stop", stopped]].map(([id, name, value]: any) => ({ type: "message", message: { role: "toolResult", toolCallId: id, toolName: name, ...value, isError: false } })),
+	]);
+	await restored.ready;
+	for (const [part, value] of [[calls[0], started], [calls[1], stopped]]) restored.add(part).updateResult({ ...value, isError: false });
+	assert.deepEqual(plain(restored.snapshot()).slice(1).map((line) => line.trim()), live.slice(1).map((line) => line.trim()));
+});
+
 test("history restores shell durations, omits old read timings, and invents no timings", async () => {
 	const message = assistant([call("a", "bash", { command: "echo a" }), call("b", "bash", { command: "echo b" }), call("read")]);
 	const entries = [

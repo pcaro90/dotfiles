@@ -13,7 +13,7 @@ Presentation-only extension for Pi's public tool-renderer API. Automatically loa
 - Click a row to expand/collapse just that call. `Ctrl+O` (or the configured `app.tools.expand` key) expands/collapses globally. Expanded rows use the original tool renderers and retain all available arguments, output, and diffs; underlying tool-output truncation is unchanged.
 - Long collapsed rows are clipped to terminal width, preserving the end of file paths. They never wrap.
 
-Supports built-in `read`, `bash`, `edit`, `write`, `codemode`, `tool_search`, and `mcp__…` tools; `grep`, `find`, `ls`, and `powershell` are left to Pi because `environment` blocks them. Other extension tools, especially interactive tools such as `questionnaire`, retain their original UI and separate groups.
+Supports built-in `read`, `bash`, `edit`, `write`, `codemode`, `tool_search`, `mcp__…` tools, and environment's background task tools (`⏵ bash` for `bash_background`, `⏵ stop` for `task_stop`); `grep`, `find`, `ls`, and `powershell` are left to Pi because `environment` blocks them. Other extension tools, especially interactive tools such as `questionnaire`, retain their original UI and separate groups.
 
 Images remain at their original transcript position and are not merged into text groups. Visible assistant text, thinking labels, user messages, and custom entries separate groups. Consecutive calls join across assistant-message and turn boundaries, including calls issued one at a time. Each Pi notice setting (`notices.cacheMisses`, `notices.cacheWarming`, `notices.reasoningDrops`) only adds the separator of its own notice, and only when Pi actually displays it: a cache miss above Pi's threshold, a cache-warming line, or newly withheld Anthropic/OpenAI reasoning (shown live only, as Pi does). Detection uses public session/model data and mirrors Pi's thresholds, whose helpers are not exported. Reload/resume reconstruct the same grouping.
 
@@ -25,6 +25,7 @@ Execution is never replaced, and neither model-facing results nor prompts are mo
 - `o:34`: 34 logical output lines; omit empty output and Pi's own headers/status text. For truncated shell output, use the original total when available.
 - `c:8` / `e:1`: 8 codemode child calls / 1 handled child failure.
 - `86L`: 86 written lines; `+12 -4`: edit additions/deletions; `chg:2`: 2 edit operations before a diff is available.
+- `0a1b2c`: background task id (`⏵ bash`, `⏵ stop`).
 - `trunc`: truncated output; `exit:1`: failed exit code; `123ms`, `1.8s`, `1m5s`: elapsed duration.
 
 Example at mobile width:

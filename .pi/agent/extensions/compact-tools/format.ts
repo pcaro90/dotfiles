@@ -69,7 +69,7 @@ export function readPresentation(row: ToolRow): ReadPresentation {
 }
 
 export function displayTitle(row: ToolRow): string {
-	return row.name === "read" ? readPresentation(row).title : singleLine(row.name);
+	return row.name === "read" ? readPresentation(row).title : TITLES[row.name] ?? singleLine(row.name);
 }
 
 function textOutput(row: ToolRow): string {
@@ -103,6 +103,14 @@ function outputLines(row: ToolRow): number {
 		if (footer >= 0 && text.slice(footer).includes(detail.fullOutputPath) && text.endsWith("]")) text = text.slice(0, footer);
 	}
 	return text === "(no output)" ? 0 : lineCount(text);
+}
+
+/** Environment's background task tools, short enough for the aligned tool column. */
+const TITLES: Record<string, string> = { bash_background: "⏵ bash", task_stop: "⏵ stop" };
+
+/** First meaningful line of a shell command. */
+function commandLabel(command: string): string {
+	return singleLine(command.split("\n").find((line) => line.trim() && !line.trim().startsWith("#")) ?? command) || "…";
 }
 
 export interface Description {
@@ -153,7 +161,7 @@ export function describeRow(row: ToolRow): Description {
 		}
 		case "bash": {
 			const command = typeof args.command === "string" ? args.command : "";
-			primary = singleLine(command.split("\n").find((line) => line.trim() && !line.trim().startsWith("#")) ?? command) || "…";
+			primary = commandLabel(command);
 			const lines = lineCount(command);
 			if (lines > 1) metadata.push(`s:${lines}`);
 			if (row.result && !row.isPartial && !row.isError) {
@@ -179,6 +187,17 @@ export function describeRow(row: ToolRow): Description {
 			}
 			break;
 		}
+		case "bash_background": {
+			const command = typeof args.command === "string" ? args.command : "";
+			primary = commandLabel(command);
+			if (lineCount(command) > 1) metadata.push(`s:${lineCount(command)}`);
+			if (typeof detail.id === "string") metadata.push(detail.id);
+			break;
+		}
+		case "task_stop":
+			primary = singleLine(args.id) || "…";
+			if (typeof detail.exit_code === "number") metadata.push(`exit:${detail.exit_code}`);
+			break;
 		case "tool_search":
 			primary = singleLine(args.query ?? args.pattern) || "…";
 			break;
