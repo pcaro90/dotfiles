@@ -3,7 +3,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { sessionEntryToContextMessages, type AgentToolResult, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GroupSlot, EMPTY } from "./render.js";
 import { SETTINGS_ENTRY, TIMINGS_ENTRY, showsDuration, supportsTool, ToolStore } from "./model.js";
-import { CacheNotices, canShowAssistantNotice, hasThinkingDropNotice } from "./notices.js";
+import { CacheNotices, canShowAssistantNotice, hasReasoningDropNotice } from "./notices.js";
 
 export default function compactTools(pi: ExtensionAPI): void {
 	const store = new ToolStore();
@@ -13,6 +13,9 @@ export default function compactTools(pi: ExtensionAPI): void {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	const running = new Set<string>();
 	let notices: CacheNotices | undefined;
+
+	/** Pi's per-notice settings (notices.*, Pi 1.6+); each one only adds the boundary its notice shows. */
+	const shown = () => pi.getSettings().notices ?? {};
 
 	function cacheNotices(ctx: ExtensionContext): CacheNotices {
 		return notices ??= new CacheNotices((provider, model) => ctx.modelRegistry.find(provider, model)?.cost.cacheRead ?? 0);
@@ -57,12 +60,13 @@ export default function compactTools(pi: ExtensionAPI): void {
 		const settings = branch.findLast((entry) => entry.type === "custom" && entry.customType === SETTINGS_ENTRY);
 		enabled = settings?.type === "custom" && typeof (settings.data as { enabled?: unknown } | undefined)?.enabled === "boolean"
 			? (settings.data as { enabled: boolean }).enabled : true;
-		const noticesEnabled = pi.getSettings().showCacheMissNotices ?? false;
-		const restoredNotices = noticesEnabled ? cacheNotices(ctx).catchUp(ctx.sessionManager.getEntries()) : undefined;
+		const noticeSettings = shown();
+		// Rebuilding the transcript, Pi re-derives cache-miss and cache-warming notices; reasoning drops only show live.
+		const restoredNotices = noticeSettings.cacheMisses ? cacheNotices(ctx).catchUp(ctx.sessionManager.getEntries()) : undefined;
 		for (const entry of ctx.sessionManager.buildContextEntries()) {
 			if (entry.type === "custom" && [SETTINGS_ENTRY, TIMINGS_ENTRY].includes(entry.customType)) continue;
 			if (entry.type === "custom" || entry.type === "usage") {
-				if (entry.type === "custom" || (noticesEnabled && entry.kind === "cache_warm")) store.breakGroup();
+				if (entry.type === "custom" || (noticeSettings.cacheWarming && entry.kind === "cache_warm")) store.breakGroup();
 				continue;
 			}
 			for (const message of sessionEntryToContextMessages(entry)) {
@@ -126,7 +130,7 @@ export default function compactTools(pi: ExtensionAPI): void {
 		// Cache-warming notices are inserted asynchronously, outside message events.
 		// Only new, actually visible usage entries create a boundary.
 		const entries = ctx.sessionManager.getEntries();
-		if (pi.getSettings().showCacheMissNotices) {
+		if (shown().cacheWarming) {
 			for (let i = entryCursor; i < entries.length; i++) {
 				const entry = entries[i];
 				if (entry.type === "usage" && entry.kind === "cache_warm") store.breakGroup();
@@ -144,9 +148,10 @@ export default function compactTools(pi: ExtensionAPI): void {
 		if (event.message.role === "assistant") {
 			store.observeAssistant(event.message);
 			const message = event.message;
-			const visibleNotice = !!pi.getSettings().showCacheMissNotices && canShowAssistantNotice(message) && (
-				cacheNotices(ctx).check(ctx.sessionManager.getEntries(), message) ||
-				hasThinkingDropNotice(ctx.sessionManager.getBranch(), message)
+			const noticeSettings = shown();
+			const visibleNotice = canShowAssistantNotice(message) && (
+				(!!noticeSettings.cacheMisses && cacheNotices(ctx).check(ctx.sessionManager.getEntries(), message)) ||
+				(!!noticeSettings.reasoningDrops && hasReasoningDropNotice(ctx.sessionManager.getBranch(), message))
 			);
 			store.endAssistant(visibleNotice);
 		} else if (event.message.role === "toolResult") {

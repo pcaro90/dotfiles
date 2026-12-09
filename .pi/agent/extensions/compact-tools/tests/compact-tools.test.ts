@@ -10,7 +10,7 @@ import { Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-t
 import compactTools from "../index.js";
 import { SETTINGS_ENTRY, TIMINGS_ENTRY, ToolStore } from "../model.js";
 import { describeRow, formatDuration, lineCount, singleLine } from "../format.js";
-import { CacheNotices, hasThinkingDropNotice } from "../notices.js";
+import { CacheNotices, hasReasoningDropNotice } from "../notices.js";
 
 const hasCacheNotice = (entries: any[], message: any, price: () => number) => new CacheNotices(price).check(entries, message);
 import { renderHeader } from "../render.js";
@@ -26,13 +26,17 @@ new ToolExecutionComponent("read", "theme", {}, {}, {
 const call = (id: string, name = "read", args: Record<string, unknown> = { path: `${id}.ts` }) => ({ type: "toolCall", id, name, arguments: args });
 const assistant = (content: any[]) => ({ role: "assistant", content, stopReason: "toolUse" }) as any;
 const result = (text = "file text", details: unknown = undefined) => ({ content: [{ type: "text", text }], details }) as any;
-const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line));
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line));
 const definitions: Record<string, any> = {
 	read: createReadToolDefinition("/tmp"), bash: createBashToolDefinition("/tmp"),
 	edit: createEditToolDefinition("/tmp"), write: createWriteToolDefinition("/tmp"),
 };
 
-function harness(entries: any[] = [], mode = "tui", notices = false) {
+type Notices = { cacheMisses?: boolean; cacheWarming?: boolean; reasoningDrops?: boolean };
+
+/** `notices` true/false sets every notice Pi can show next to tools; an object sets them one by one. */
+function harness(entries: any[] = [], mode = "tui", notices: boolean | Notices = false) {
+	const shown: Notices = typeof notices === "boolean" ? { cacheMisses: notices, cacheWarming: notices, reasoningDrops: notices } : notices;
 	const handlers = new Map<string, any[]>();
 	const commands = new Map<string, any>();
 	let resolver: any;
@@ -42,7 +46,7 @@ function harness(entries: any[] = [], mode = "tui", notices = false) {
 		on(name: string, fn: any) { handlers.set(name, [...handlers.get(name) ?? [], fn]); },
 		registerToolRenderer(fn: any) { resolver = fn; },
 		registerCommand(name: string, command: any) { commands.set(name, command); },
-		getSettings() { return { showCacheMissNotices: notices }; },
+		getSettings() { return { notices: shown }; },
 		appendEntry(customType: string, data: unknown) { const entry = { type: "custom", customType, data }; entries.push(entry); appended.push(entry); },
 	};
 	const components = new Map<string, any>();
@@ -377,16 +381,35 @@ test("asynchronous cache-warming entries separate tools only when their notice i
 	}
 });
 
-test("thinking-drop notices only separate blocks when the dropped count increases", async () => {
+test("reasoning-drop notices only separate blocks when the dropped count increases", async () => {
 	const dropped = (count: number) => [{ type: "anthropic_input_transformations", details: { transformations: Array.from({ length: count }, () => ({ type: "thinking_dropped" })) } }];
 	const first = { ...assistant([]), diagnostics: dropped(1) };
-	assert.equal(hasThinkingDropNotice([], first), true);
-	assert.equal(hasThinkingDropNotice([{ type: "message", message: first }] as any, { ...assistant([]), diagnostics: dropped(1) }), false);
+	assert.equal(hasReasoningDropNotice([], first), true);
+	assert.equal(hasReasoningDropNotice([{ type: "message", message: first }] as any, { ...assistant([]), diagnostics: dropped(1) }), false);
+	assert.equal(hasReasoningDropNotice([{ type: "message", message: first }] as any, { ...assistant([]), diagnostics: dropped(2) }), true);
+	// Pi also reports OpenAI reasoning items it withheld; another provider's count is a new loss.
+	const openai = (count: number) => [{ type: "openai_input_transformations", details: { transformations: Array.from({ length: count }, () => ({ type: "reasoning" })) } }];
+	assert.equal(hasReasoningDropNotice([], { ...assistant([]), diagnostics: openai(1) }), true);
+	assert.equal(hasReasoningDropNotice([{ type: "message", message: first }] as any, { ...assistant([]), diagnostics: openai(1) }), true);
+	assert.equal(hasReasoningDropNotice([{ type: "message", message: { ...assistant([]), diagnostics: openai(2) } }] as any, { ...assistant([]), diagnostics: openai(1) }), false);
 	const h = harness([], "tui", true); await h.ready;
 	await h.message([call("a")], { diagnostics: dropped(1) });
 	await h.message([call("b")], { diagnostics: dropped(1) });
 	await h.message([call("c")], { diagnostics: dropped(1) });
 	assert.equal(h.snapshot().length, 5);
+});
+
+test("each notice setting only adds the boundary of its own notice", async () => {
+	const warming = harness([], "tui", { cacheWarming: true }); await warming.ready;
+	await warming.message([call("a")]);
+	warming.ctx.sessionManager.getBranch().push({ type: "usage", kind: "cache_warm", usage: usage(30_000) });
+	await warming.message([call("b")]);
+	assert.equal(warming.snapshot().length, 4);
+	const dropped = [{ type: "openai_input_transformations", details: { transformations: [{ type: "reasoning" }] } }];
+	const misses = harness([], "tui", { cacheMisses: true }); await misses.ready;
+	await misses.message([call("a")], { diagnostics: dropped });
+	await misses.message([call("b")]);
+	assert.equal(misses.snapshot().length, 3, "a reasoning drop is invisible while only cache misses are shown");
 });
 
 test("empty assistant messages and whitespace do not separate tools, but truncation text does", async () => {

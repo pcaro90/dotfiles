@@ -5,9 +5,9 @@ export type Assistant = Extract<AgentMessage, { role: "assistant" }>;
 export type CacheReadPrice = (provider: string, model: string) => number;
 
 /**
- * Mirrors Pi 1.0.2's visible-cache-notice thresholds using public session/model
- * data. Its internal cache-stat helpers are not exported to extensions. A setting
- * being enabled is not itself a visible boundary.
+ * Mirrors Pi's visible cache-miss notice (cache-stats.js detectMiss plus the 20k-token/$0.10
+ * display threshold, unchanged through Pi 1.8) using public session/model data: those helpers
+ * are not exported to extensions. A setting being enabled is not itself a visible boundary.
  *
  * Incremental: catchUp() only reads entries appended since its last call, so
  * checking each new message does not rescan the whole session.
@@ -70,24 +70,29 @@ export class CacheNotices {
 	}
 }
 
-function droppedThinking(message: Assistant): number {
-	let count = 0;
+/** Diagnostics that list reasoning a provider withheld, as in Pi's REASONING_DROP_DIAGNOSTICS (not exported). */
+const REASONING_DROPS = new Map([["anthropic_input_transformations", "thinking_dropped"], ["openai_input_transformations", "reasoning"]]);
+
+function droppedReasoning(message: Assistant): { type: string; count: number } | undefined {
 	for (const diagnostic of message.diagnostics ?? []) {
-		if (diagnostic.type !== "anthropic_input_transformations") continue;
+		const droppedType = REASONING_DROPS.get(diagnostic.type);
 		const transformations = diagnostic.details?.transformations;
-		if (!Array.isArray(transformations)) continue;
-		count += transformations.filter((item) => item && typeof item === "object" && item.type === "thinking_dropped").length;
+		if (!droppedType || !Array.isArray(transformations)) continue;
+		const count = transformations.filter((item) => item && typeof item === "object" && item.type === droppedType).length;
+		if (count) return { type: diagnostic.type, count };
 	}
-	return count;
+	return undefined;
 }
 
-export function hasThinkingDropNotice(branch: readonly SessionEntry[], message: Assistant): boolean {
-	const count = droppedThinking(message);
-	if (!count) return false;
+/** Pi shows this notice live only (not when it rebuilds the transcript), and only for new losses. */
+export function hasReasoningDropNotice(branch: readonly SessionEntry[], message: Assistant): boolean {
+	const dropped = droppedReasoning(message);
+	if (!dropped) return false;
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i];
 		if (entry.type === "message" && entry.message.role === "assistant" && entry.message !== message) {
-			return count > droppedThinking(entry.message);
+			const previous = droppedReasoning(entry.message);
+			return !(previous?.type === dropped.type && dropped.count <= previous.count);
 		}
 	}
 	return true;

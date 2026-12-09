@@ -1,6 +1,6 @@
 # Compact tools — phase 1
 
-Presentation-only extension for Pi 1.0.2's public tool-renderer API. Automatically loaded from `~/.pi/agent/extensions/compact-tools/index.ts`; run `/reload` in an existing Pi session.
+Presentation-only extension for Pi's public tool-renderer API. Automatically loaded from `~/.pi/agent/extensions/compact-tools/index.ts`; run `/reload` in an existing Pi session.
 
 ## Display
 
@@ -15,7 +15,7 @@ Presentation-only extension for Pi 1.0.2's public tool-renderer API. Automatical
 
 Supports built-in `read`, `bash`, `edit`, `write`, `codemode`, `tool_search`, and `mcp__…` tools; `grep`, `find`, `ls`, and `powershell` are left to Pi because `environment` blocks them. Other extension tools, especially interactive tools such as `questionnaire`, retain their original UI and separate groups.
 
-Images remain at their original transcript position and are not merged into text groups. Visible assistant text, thinking labels, user messages, and custom entries separate groups. Consecutive calls join across assistant-message and turn boundaries, including calls issued one at a time. Enabling `showCacheMissNotices` does not itself create a separator: only a cache/usage or thinking-drop notice Pi actually displays does. Notice detection uses public session/model data and mirrors Pi 1.0.2's display thresholds. Reload/resume reconstruct the same grouping.
+Images remain at their original transcript position and are not merged into text groups. Visible assistant text, thinking labels, user messages, and custom entries separate groups. Consecutive calls join across assistant-message and turn boundaries, including calls issued one at a time. Each Pi notice setting (`notices.cacheMisses`, `notices.cacheWarming`, `notices.reasoningDrops`) only adds the separator of its own notice, and only when Pi actually displays it: a cache miss above Pi's threshold, a cache-warming line, or newly withheld Anthropic/OpenAI reasoning (shown live only, as Pi does). Detection uses public session/model data and mirrors Pi's thresholds, whose helpers are not exported. Reload/resume reconstruct the same grouping.
 
 Execution is never replaced, and neither model-facing results nor prompts are modified. Shell/codemode timings are saved at `tool_execution_end` in hidden `compact-tools:timings` session entries outside model context. No `turn_end` or `agent_before_settle` handlers are registered, avoiding unnecessary context reconstruction. Recorded durations survive reload/resume/tree navigation. Older timings for other tools are ignored, and calls without recorded timings do not receive invented durations. Non-TUI modes retain their original renderers.
 
@@ -50,11 +50,11 @@ The on/off preference is stored in the current session branch, not global settin
 
 ## Tests
 
-Uses Node's test runner, Pi's installed dependencies, and the real `ToolExecutionComponent`; no model requests or tool executions.
+Uses Node's test runner, Pi's installed dependencies, and the real `ToolExecutionComponent`; no model requests or tool executions. `../test.sh` runs them with the type check and the other extensions' tests; alone:
 
 ```sh
 PI_PACKAGE_DIR=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent \
   node ~/.pi/agent/extensions/compact-tools/tests/run.mjs
 ```
 
-Tests cover line counts, no folding, sequential and parallel calls, out-of-order completion, streaming boundaries, individual/global expansion, full scripts/writes/diffs, errors, compact metadata/output counts, Unicode/narrow widths and the 80-column breakpoint, native special-read labels/colors, image isolation, selective timing persistence/restoration, actual versus merely enabled notices, disabling, and non-TUI modes.
+Tests cover line counts, no folding, sequential and parallel calls, out-of-order completion, streaming boundaries, individual/global expansion, full scripts/writes/diffs, errors, compact metadata/output counts, Unicode/narrow widths and the 80-column breakpoint, native special-read labels/colors, image isolation, selective timing persistence/restoration, actual versus merely enabled notices, independent notice settings, Anthropic and OpenAI reasoning drops, disabling, and non-TUI modes.
