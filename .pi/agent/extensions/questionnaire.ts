@@ -86,6 +86,8 @@ export default function questionnaire(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "questionnaire",
 		label: "Questionnaire",
+		// Asks the user: declared to the model, never callable from codemode scripts (Pi's guidance).
+		exposure: "model-only",
 		description:
 			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface.",
 		promptSnippet:
