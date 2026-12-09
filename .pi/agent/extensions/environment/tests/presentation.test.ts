@@ -15,7 +15,7 @@ describe("compact Environment presentation", () => {
 	test("local footer is just its mode emoji; SSH retains its destination", () => {
 		const state = initialState(root);
 		expect(footerStatus(state)).toBe("🫧"); expect(footerStatus({ ...state, mode: "direct" })).toBe("💻");
-		expect(footerStatus({ ...state, mode: "ssh", remote: { host: "moriapulsar", cwd: "/root", home: "/root" } })).toBe("🌐 moriapulsar:/root");
+		expect(footerStatus({ ...state, mode: "ssh", remote: { host: "example-host", cwd: "/root", home: "/root" } })).toBe("🌐 example-host:/root");
 		expect(footerStatus(state, false)).toBe("⛔ /env");
 	});
 	test("bubble footer shows independent SSH/Git configuration/Docker grants, not historical events", () => {

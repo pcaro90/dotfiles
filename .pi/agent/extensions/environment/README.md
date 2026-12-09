@@ -421,5 +421,5 @@ two short `sleep` tasks whose pid/log files under the remote `/tmp` are removed 
 (`localhost` works if a local sshd accepts your key):
 
 ```sh
-PI_ENVIRONMENT_LIVE_SSH=moriapulsar bun test tests/cli.test.ts
+PI_ENVIRONMENT_LIVE_SSH=user@host bun test tests/cli.test.ts
 ```
