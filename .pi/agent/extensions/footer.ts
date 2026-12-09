@@ -3,24 +3,25 @@
  *
  *   [☎] · [session] · path · branch · usage-ext · $cost [CHnn%] ctx%/window ↻ · [◎ goal]      [statuses] · model · thinking
  *
- * The ☎ profile mark only appears for the telefonica agent directory and is never shrunk away.
+ * The ☎ profile mark only appears for the WORK_PROFILE agent directory and is never shrunk away.
  * Neither is the goal status: an active goal keeps Pi working on its own, so it must stay visible.
  *
  * Healthy values stay quiet: the cache hit rate only appears when it drops, the context only
  * changes color as it nears the auto-compaction threshold, and the cost hides on subscriptions.
- * The auto-compaction glyph is always shown: ↻ on, ⊘ off. Pi does not expose that flag to
- * extensions, so it is read from the global and project settings.json files and re-read when
- * they change (toggling it in /settings rewrites the global file).
+ * The auto-compaction glyph is always shown: ↻ on, ⊘ off. It and the reserve come from Pi's
+ * effective settings (pi.getSettings()), which /settings updates in place: the footer shows what
+ * Pi uses, not what a settings file says before a /reload.
  *
  * When the line does not fit, segments shrink in a fixed order (see SHRINK_STEPS).
  *
  *   /footer   toggle between this footer and Pi's built-in one
  */
-import { readFileSync, watch, type FSWatcher } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+/** Agent directory name (PI_CODING_AGENT_DIR) of the work profile, marked with ☎. */
+export const WORK_PROFILE = "telefonica";
 /** Status keys shown on the left, next to the usage info, instead of with the other statuses. */
 const USAGE_STATUS_KEYS = ["aa-codex-usage"];
 /** Status keys shown at the end of the left side and never shrunk away. */
@@ -40,7 +41,6 @@ const PADDING = 1;
 type Theme = ExtensionContext["ui"]["theme"];
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: { total: number } };
-type CompactionSettings = { enabled?: boolean; reserveTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number }> };
 
 export type SegmentId = "profile" | "name" | "path" | "branch" | "usage" | "stats" | "pinned" | "statuses" | "model" | "thinking";
 /** variants[0] is the full form; later ones are more compact; "" drops the segment. */
@@ -181,67 +181,25 @@ export function computeStats(entries: any[], branch: any[]): Stats {
 	return { cost, usesCache, hitRate, repliesSinceCompaction };
 }
 
-function readCompaction(path: string): CompactionSettings {
-	try {
-		return JSON.parse(readFileSync(path, "utf8"))?.compaction ?? {};
-	} catch {
-		return {};
-	}
-}
-
 // ── Extension ────────────────────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	let ctx: ExtensionContext | undefined;
 	let requestRender = () => {};
-	let globalCompaction: CompactionSettings = {};
-	let projectCompaction: CompactionSettings = {};
-	let watchers: FSWatcher[] = [];
 	let statsCache: { key: string; stats: Stats; context: ReturnType<ExtensionContext["getContextUsage"]> } | undefined;
 
-	const globalSettings = () => join(getAgentDir(), "settings.json");
-	const projectDir = (c: ExtensionContext) => join(c.sessionManager.getCwd(), CONFIG_DIR_NAME);
-
-	function loadSettings(c: ExtensionContext) {
-		globalCompaction = readCompaction(globalSettings());
-		projectCompaction = readCompaction(join(projectDir(c), "settings.json"));
-	}
-
-	function watchSettings(c: ExtensionContext) {
-		stopWatching();
-		for (const dir of new Set([getAgentDir(), projectDir(c)])) {
-			try {
-				// Watch the directory: settings are saved by rename, which a file watch would lose.
-				watchers.push(watch(dir, (_event, file) => {
-					if (file !== "settings.json" || !ctx) return;
-					loadSettings(ctx);
-					requestRender();
-				}));
-			} catch {
-				// The project .pi directory usually does not exist.
-			}
-		}
-	}
-
-	function stopWatching() {
-		for (const w of watchers) w.close();
-		watchers = [];
-	}
+	/** Global and project settings merged, as Pi applies them (a model override beats the plain value). */
+	const compaction = () => pi.getSettings().compaction ?? {};
 
 	function autoCompact(): boolean {
-		return projectCompaction.enabled ?? globalCompaction.enabled ?? true;
+		return compaction().enabled ?? true;
 	}
 
 	function reserveTokens(c: ExtensionContext): number {
+		const settings = compaction();
 		const key = c.model ? `${c.model.provider}/${c.model.id}` : "";
-		return (
-			projectCompaction.modelOverrides?.[key]?.reserveTokens ??
-			globalCompaction.modelOverrides?.[key]?.reserveTokens ??
-			projectCompaction.reserveTokens ??
-			globalCompaction.reserveTokens ??
-			DEFAULT_RESERVE_TOKENS
-		);
+		return settings.modelOverrides?.[key]?.reserveTokens ?? settings.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
 	}
 
 	function sessionData(c: ExtensionContext) {
@@ -294,7 +252,7 @@ export default function (pi: ExtensionAPI) {
 		if (hit !== undefined) extras.push(theme.fg(hit < CACHE_BAD ? "error" : "warning", `CH${Math.round(hit)}%`));
 
 		const left: Segment[] = [
-			{ id: "profile", variants: [basename(resolve(getAgentDir())) === "telefonica" ? theme.fg("accent", "☎") : ""] },
+			{ id: "profile", variants: [basename(resolve(getAgentDir())) === WORK_PROFILE ? theme.fg("accent", "☎") : ""] },
 			{ id: "name", variants: name ? [theme.bold(theme.fg("accent", name)), ""] : [""] },
 			{ id: "path", variants: [path, fishPath(path), lastDir(path)].map((p) => theme.fg("muted", p)) },
 			{ id: "branch", variants: branch ? [theme.fg("syntaxKeyword", branch), ""] : [""] },
@@ -342,13 +300,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, c) => {
 		ctx = c;
 		statsCache = undefined;
-		loadSettings(c);
-		watchSettings(c);
 		install(c);
-	});
-
-	pi.on("session_shutdown", async () => {
-		stopWatching();
 	});
 
 	// The TUI usually re-renders on these anyway; this makes sure the footer follows.
