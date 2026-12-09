@@ -867,6 +867,21 @@ setInterval(() => {}, 1000);\n`);
 		const results = await reloaded.emit("before_agent_start", { systemPromptOptions: { skills: [] } });
 		expect(results.find((r: any) => r?.message?.customType === TASK_MESSAGE).message.content).toBe("No background tasks are running.");
 	}, 20000);
+	test("Esc stops a foreground SSH command that the remote sshd would leave running", async () => {
+		// Like sshd without a pty: the command lives in its own session and only sees its stdin close.
+		const sshd = join(root, "sshd-fixture");
+		writeFileSync(sshd, '#!/bin/bash\nexec setsid -w /bin/bash -c "${@: -1}"\n'); chmodSync(sshd, 0o700);
+		const shell = bashOperations(sshBackend({ host: "fixture", cwd: project, home: homedir() }, sshd));
+		let output = "";
+		expect((await shell.exec("echo streamed; exit 3", project, { onData: (data: Buffer) => { output += data; } })).exitCode).toBe(3);
+		expect(output).toBe("streamed\n");
+		const pids = pidFile(), abort = new AbortController();
+		const running = shell.exec(`echo $$ > ${shellQuote(pids)}; sleep 305`, project, { onData() {}, signal: abort.signal });
+		await until(() => written(pids));
+		abort.abort();
+		await expect(running).rejects.toThrow("aborted");
+		await until(() => !alive(readPid(pids)));
+	}, 20000);
 	test("SSH routes tasks to the remote target (fixture transport)", async () => {
 		const bin = mkdtempSync(join(root, "ssh-bin-")), fake = join(bin, "ssh");
 		writeFileSync(fake, '#!/bin/bash\nexec /bin/bash -c "${@: -1}"\n'); chmodSync(fake, 0o700);
@@ -880,7 +895,7 @@ setInterval(() => {}, 1000);\n`);
 			rmSync(log, { force: true });
 		} finally { process.env.PATH = previousPath; }
 	}, 20000);
-	test.skipIf(!process.env.PI_ENVIRONMENT_LIVE_SSH)("explicit opt-in: real sshd stops the remote job on release and when the client dies", async () => {
+	test.skipIf(!process.env.PI_ENVIRONMENT_LIVE_SSH)("explicit opt-in: real sshd stops the remote job on release, when the client dies and on Esc", async () => {
 		const backend = sshBackend(await resolveSshTarget(process.env.PI_ENVIRONMENT_LIVE_SSH!));
 		const probe = async (command: string) => (await backend.run(command, { timeout: 15 })).stdout.toString().trim();
 		for (const ending of ["release", "client killed"] as const) {
@@ -893,5 +908,14 @@ setInterval(() => {}, 1000);\n`);
 			await until(async () => (await probe(`kill -0 ${pid} 2>/dev/null && echo alive || echo gone`)) === "gone", 15000);
 			await probe(`rm -f ${tag}.log ${tag}.pid`);
 		}
-	}, 90000);
+		// A foreground bash call (tool or !) aborted with Esc.
+		const tag = `/tmp/pi-task-live-${randomUUID().slice(0, 8)}`, abort = new AbortController();
+		const running = bashOperations(backend).exec(`echo $$ > ${tag}.pid; sleep 300`, "/unused", { onData() {}, signal: abort.signal });
+		await until(async () => (await probe(`cat ${tag}.pid 2>/dev/null`)) !== "", 15000);
+		const pid = await probe(`cat ${tag}.pid`);
+		abort.abort();
+		await expect(running).rejects.toThrow("aborted");
+		await until(async () => (await probe(`kill -0 ${pid} 2>/dev/null && echo alive || echo gone`)) === "gone", 15000);
+		await probe(`rm -f ${tag}.pid`);
+	}, 120000);
 });

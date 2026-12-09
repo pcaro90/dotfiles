@@ -8,11 +8,33 @@ export interface RunOptions {
 	signal?: AbortSignal;
 	timeout?: number;
 	onData?: (data: Buffer) => void;
-	/** Keep stdin open as a lifeline instead of writing `input`; aborting closes it (see tasks.ts). */
+	/** Keep stdin open as a lifeline instead of writing `input`; aborting closes it (see guardedScript). */
 	release?: AbortSignal;
 }
 export interface RunResult { stdout: Buffer; stderr: Buffer; exitCode: number }
 export const shellQuote = (value: string): string => `'${value.replaceAll("'", `'"'"'`)}'`;
+
+/**
+ * A bash script that runs `command` in its own process group, stdin from /dev/null, and treats
+ * its own stdin as a lifeline: when that closes (the caller stops it, Pi exits or crashes, an SSH
+ * client dies) a guard TERMs the command's group and KILLs it 3 s later. Needed where killing the
+ * local process does not reach the command, as on the far side of SSH. `after` runs once the
+ * command has ended; the script exits with the command's status. Run it with `release`.
+ */
+export function guardedScript(command: string, after = ""): string {
+	return [
+		`cmd=${shellQuote(command)}`,
+		"set -m",
+		'bash -c "$cmd" </dev/null &',
+		"job=$!",
+		'{ cat >/dev/null; kill -TERM -- -"$job"; sleep 3; kill -KILL -- -"$job"; } >/dev/null 2>&1 &',
+		"guard=$!",
+		'wait "$job"; code=$?',
+		'kill -- -"$guard" 2>/dev/null',
+		after,
+		'exit "$code"',
+	].join("\n");
+}
 
 /** A fresh process group per operation. Cancellation never falls back to another backend. */
 export function runProcess(program: string, args: string[], options: RunOptions = {}): Promise<RunResult> {

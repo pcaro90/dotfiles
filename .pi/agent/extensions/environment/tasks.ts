@@ -5,7 +5,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { Backend } from "./backends.js";
 import { renderEnvironmentMessage } from "./presentation.js";
-import { shellQuote as q } from "./process.js";
+import { guardedScript, shellQuote as q } from "./process.js";
 
 export const TASK_MESSAGE = "environment-task";
 export const TASK_TOOLS = ["bash_background", "task_stop"];
@@ -14,25 +14,12 @@ export const TASKS_EVENT = "environment:tasks";
 const MAX_TASKS = 8, TAIL_LINES = 20, TAIL_BYTES = 4000, HARD_STOP_MS = 10_000;
 
 /**
- * Runs on the execution target. The command gets its own process group and writes its log
- * next to itself. When stdin closes (task_stop, Pi exiting or crashing, a dropped SSH
- * connection) the guard TERMs that group and KILLs it 3 s later. Prints the log tail on exit,
- * bounded in bytes too: a progress bar without newlines is one huge line.
+ * Runs on the execution target: a guarded command (task_stop, Pi exiting or crashing and a
+ * dropped SSH connection stop it, see guardedScript) that writes its private log next to itself.
+ * Prints the log tail on exit, bounded in bytes too: a progress bar without newlines is one line.
  */
 export function taskScript(log: string, command: string): string {
-	return [
-		`log=${q(log)} cmd=${q(command)}`,
-		"umask 077",
-		"set -m",
-		'bash -c "$cmd" >"$log" 2>&1 </dev/null &',
-		"job=$!",
-		'{ cat >/dev/null; kill -TERM -- -"$job"; sleep 3; kill -KILL -- -"$job"; } >/dev/null 2>&1 &',
-		"guard=$!",
-		'wait "$job"; code=$?',
-		'kill -- -"$guard" 2>/dev/null',
-		`tail -n ${TAIL_LINES} "$log" | tail -c ${TAIL_BYTES}`,
-		'exit "$code"',
-	].join("\n");
+	return `umask 077\n${guardedScript(`exec >${q(log)} 2>&1\n${command}`, `tail -n ${TAIL_LINES} ${q(log)} | tail -c ${TAIL_BYTES}`)}`;
 }
 
 export function duration(ms: number): string {

@@ -270,7 +270,9 @@ unchanged.
   crashing, the SSH client dying) a guard on the target sends SIGTERM to the command's process
   group and SIGKILL 3 s later. Bubble tasks are also covered by their PID namespace. Daemons that
   leave the process group (`setsid`, double fork) escape in direct and SSH, as with `bash`. A
-  silently dropped network is only noticed when TCP gives up.
+  silently dropped network is only noticed when TCP gives up. Foreground `bash` and `!` commands
+  in SSH mode use the same guard, so Esc also stops them on the remote; sshd alone would leave a
+  command without a pty running.
 - **Lifecycle:** Esc does not stop tasks; `/reload`, `/new`, `/resume`, fork and quitting do. At
   most 8 run at once. They are not counted as active operations, so `/env` can change target
   while they run; each keeps the target and grants it started with.

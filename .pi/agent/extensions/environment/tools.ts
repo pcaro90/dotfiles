@@ -6,7 +6,7 @@ import {
 	type BashOperations, type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { backendCapture, bubbleFailure, type Backend } from "./backends.js";
-import { shellQuote as q } from "./process.js";
+import { guardedScript, shellQuote as q } from "./process.js";
 
 const proxyRoot = resolve(tmpdir(), `pi-environment-mutations-${process.pid}-${randomUUID()}`);
 function proxyPath(backend: Backend, path: string): string {
@@ -23,8 +23,11 @@ export function bashOperations(backend: Backend, track: <T>(run: () => Promise<T
 		exec: (command, _cwd, { onData, signal, timeout, env }) => track(async () => {
 			try {
 				let tail = "";
-				const result = await backend.run(command, {
-					signal, timeout, env,
+				// Killing the local ssh client does not stop the remote command (no pty): guard it,
+				// with stdin kept open as its lifeline until the command ends.
+				const ssh = backend.key.startsWith("ssh:");
+				const result = await backend.run(ssh ? guardedScript(command) : command, {
+					signal, timeout, env, ...(ssh ? { release: new AbortController().signal } : {}),
 					onData: (data) => { tail = (tail + data.toString()).slice(-8192); onData(data); },
 				});
 				if (backend.key.startsWith("bubble:") && result.exitCode !== 0 && /Permission denied|Read-only file system|No such file or directory|bwrap:/i.test(tail)) {
