@@ -257,23 +257,25 @@ test("background task tools get short titles, the task id and the exit code, als
 	assert.deepEqual(plain(restored.snapshot()).slice(1).map((line) => line.trim()), live.slice(1).map((line) => line.trim()));
 });
 
-test("history restores shell durations, omits old read timings, and invents no timings", async () => {
+test("history shows Pi's recorded shell durations, ignores legacy timing entries, and invents none", async () => {
 	const message = assistant([call("a", "bash", { command: "echo a" }), call("b", "bash", { command: "echo b" }), call("read")]);
+	const durations: Record<string, number | undefined> = { a: 1234, read: 9999 };
 	const entries = [
 		{ type: "message", message },
-		...message.content.map((part: any) => ({ type: "message", message: { role: "toolResult", toolCallId: part.id, toolName: part.name, ...result(), isError: false } })),
-		{ type: "custom", customType: TIMINGS_ENTRY, data: { durations: { a: 1234, read: 9999 } } },
+		...message.content.map((part: any) => ({ type: "message", message: { role: "toolResult", toolCallId: part.id, toolName: part.name, ...result(), isError: false, durationMs: durations[part.id] } })),
+		{ type: "custom", customType: TIMINGS_ENTRY, data: { durations: { b: 5555 } } },
 	];
 	const h = harness(entries); await h.ready;
-	for (const part of message.content) { const component = h.add(part); component.updateResult({ ...result(), isError: false }); }
+	// Pi rebuilds each row with its stored tool result message, durationMs included.
+	for (const part of message.content) h.add(part).updateResult({ ...result(), isError: false, durationMs: durations[part.id] });
 	const lines = plain(h.snapshot());
-	assert.equal(lines.length, 4);
+	assert.equal(lines.length, 4, "a legacy timing entry does not split the block");
 	assert.match(lines[1], /1\.2s/);
-	assert.ok(!/\d+(?:ms|s)\s*$/.test(lines[2]));
-	assert.ok(!/\d+(?:ms|s)\s*$/.test(lines[3]));
+	assert.ok(!/\d+(?:ms|s)\s*$/.test(lines[2]), "no duration without Pi's record, even with a legacy entry");
+	assert.ok(!/\d+(?:ms|s)\s*$/.test(lines[3]), "reads have no clock");
 });
 
-test("only timed tools persist timings outside model context; nested calls create no extra rows", async () => {
+test("running shell calls show a live clock, nothing is written to the session, nested calls create no extra rows", async () => {
 	const h = harness(); await h.ready;
 	const parts = [call("a", "bash", { command: "echo a" }), call("read"), call("edit", "edit", { path: "a.ts" }), call("write", "write", { path: "b.ts", content: "b" })];
 	await h.message(parts);
@@ -284,15 +286,12 @@ test("only timed tools persist timings outside model context; nested calls creat
 	await h.emit("tool_execution_start", { toolCallId: "a/1", toolName: "read", args: { path: "nested.ts" }, parentToolCallId: "a" });
 	assert.match(plain(h.snapshot(40))[1], /◌.*\d+ms/);
 	for (const part of parts) await h.finish(part.id);
-	assert.equal(h.appended.length, 1);
-	assert.equal(h.appended[0].customType, TIMINGS_ENTRY);
-	assert.deepEqual(Object.keys(h.appended[0].data.durations), ["a"]);
-	assert.ok(h.appended[0].data.durations.a >= 0);
+	assert.equal(h.appended.length, 0);
 	assert.equal(h.snapshot().length, 5);
 	await h.emit("session_shutdown");
 });
 
-test("timings persist immediately on out-of-order completion without context-edit boundary handlers", async () => {
+test("finished calls show Pi's duration in any completion order, without boundary handlers", async () => {
 	const h = harness(); await h.ready;
 	assert.equal(h.handlers.has("turn_end"), false);
 	assert.equal(h.handlers.has("agent_before_settle"), false);
@@ -300,17 +299,13 @@ test("timings persist immediately on out-of-order completion without context-edi
 	await h.message(parts);
 	for (const part of parts) await h.emit("tool_execution_start", { toolCallId: part.id, toolName: part.name, args: part.arguments });
 	await h.emit("tool_execution_end", { toolCallId: "b/1", toolName: "bash", parentToolCallId: "b", result: result(), isError: false });
-	assert.equal(h.appended.length, 0);
-	await h.finish("b", result("Script failed"), true);
-	assert.equal(h.appended.length, 1, "persist failed codemode before the shell or turn ends");
-	assert.deepEqual(Object.keys(h.appended[0].data.durations), ["b"]);
-	assert.ok(h.appended[0].data.durations.b >= 0);
-	await h.finish("a");
-	assert.equal(h.appended.length, 2);
-	assert.deepEqual(Object.keys(h.appended[1].data.durations), ["a"]);
-	assert.ok(h.appended.every((entry) => entry.type === "custom" && entry.customType === TIMINGS_ENTRY));
+	await h.finish("b", { ...result("Script failed"), durationMs: 2500 }, true);
+	await h.finish("a", { ...result(), durationMs: 40 });
+	const lines = plain(h.snapshot());
+	assert.match(lines[1], /40ms/);
+	assert.match(lines[2], /2\.5s/);
 	await h.emit("agent_end");
-	assert.equal(h.appended.length, 2, "no duplicate timing writes at run end");
+	assert.equal(h.appended.length, 0, "durations are never written to the session");
 	await h.emit("session_shutdown");
 });
 

@@ -3,6 +3,7 @@ import type { AgentToolResult, ToolRenderers } from "@earendil-works/pi-coding-a
 
 export type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 
+/** Legacy: durations written before Pi recorded them in tool results. Skipped, never read. */
 export const TIMINGS_ENTRY = "compact-tools:timings";
 export const SETTINGS_ENTRY = "compact-tools:settings";
 const BUILT_INS = new Set(["read", "bash", "edit", "write", "codemode", "tool_search", "bash_background", "task_stop"]);
@@ -32,7 +33,9 @@ export interface ToolRow {
 	isPartial: boolean;
 	executionStarted: boolean;
 	argsComplete: boolean;
+	/** Local clock of a running call, for the live duration only. */
 	startedAt?: number;
+	/** Pi's recorded duration of the final result (render context, live and restored). */
 	durationMs?: number;
 	globalExpanded: boolean;
 	localExpanded?: boolean;
@@ -212,6 +215,7 @@ export class ToolStore {
 		row.argsComplete = context.argsComplete;
 		row.isPartial = context.isPartial;
 		row.isError = context.isError;
+		if (context.durationMs !== undefined) row.durationMs = context.durationMs;
 		resetRendering(row);
 	}
 

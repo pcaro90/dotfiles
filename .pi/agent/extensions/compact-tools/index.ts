@@ -86,15 +86,6 @@ export default function compactTools(pi: ExtensionAPI): void {
 				}
 			}
 		}
-		for (const entry of branch) {
-			if (entry.type !== "custom" || entry.customType !== TIMINGS_ENTRY) continue;
-			const durations = (entry.data as { durations?: unknown } | undefined)?.durations;
-			if (!durations || typeof durations !== "object") continue;
-			for (const [id, value] of Object.entries(durations)) {
-				const row = store.rows.get(id);
-				if (row && showsDuration(row.name) && typeof value === "number" && Number.isFinite(value) && value >= 0) row.durationMs = value;
-			}
-		}
 	}
 
 	pi.registerToolRenderer((name, next) => {
@@ -174,10 +165,7 @@ export default function compactTools(pi: ExtensionAPI): void {
 		if (!enabled || ctx.mode !== "tui" || event.parentToolCallId) return;
 		const row = store.rows.get(event.toolCallId);
 		if (!row) return;
-		if (showsDuration(row.name) && row.startedAt !== undefined) {
-			row.durationMs = Math.max(0, performance.now() - row.startedAt);
-			pi.appendEntry(TIMINGS_ENTRY, { durations: { [row.id]: row.durationMs } });
-		}
+		// The final duration arrives with the result's render context (durationMs): nothing to store.
 		store.setResult(row, event.result as AgentToolResult<unknown>, false, event.isError);
 		running.delete(row.id);
 		if (!running.size) stopClock();
