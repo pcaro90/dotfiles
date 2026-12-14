@@ -5,6 +5,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import {
   normalizeUrl,
   privateWrite,
   readStateRecord,
+  recordedProcessAlive,
   selectPageTarget,
   withLock,
   wrapJavaScript,
@@ -96,6 +98,45 @@ test("sandbox and loopback default on; sandbox override is explicit", () => {
       "/tmp/profile",
     ).includes("--no-sandbox"),
   );
+});
+test("headed uses Wayland when the environment offers it; --foreground is parsed", () => {
+  const headed = parseStartArgs(["--headed", "--foreground"], {});
+  assert.equal(headed.foreground, true);
+  assert.equal(parseStartArgs([], {}).foreground, false);
+  const wayland = { WAYLAND_DISPLAY: "wayland-0" };
+  assert.ok(chromeArguments(headed, "/p", wayland).includes("--ozone-platform=wayland"));
+  assert.ok(!chromeArguments(headed, "/p", {}).includes("--ozone-platform=wayland"));
+  assert.ok(
+    !chromeArguments(parseStartArgs([], {}), "/p", wayland).includes(
+      "--ozone-platform=wayland",
+    ),
+  );
+});
+test("records from another PID namespace are not judged by pid", () => {
+  const self = { pid: process.pid };
+  assert.equal(recordedProcessAlive(self), true);
+  assert.equal(recordedProcessAlive({ ...self, pidns: "pid:[1]" }), undefined);
+  assert.equal(recordedProcessAlive({ ...self, identity: "wrong" }), false);
+});
+test("a lock from another sandbox is held while recent, stale when old", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "browser-lock-")),
+    old = process.env.BROWSER_HOME;
+  process.env.BROWSER_HOME = dir;
+  try {
+    const file = path.join(dir, "action.lock");
+    writeFileSync(file, JSON.stringify({ pid: 1, pidns: "pid:[1]", token: "x" }));
+    await assert.rejects(
+      withLock("action", async () => {}),
+      /another sandbox/,
+    );
+    const past = new Date(Date.now() - 11 * 60 * 1000);
+    utimesSync(file, past, past);
+    await withLock("action", async () => {});
+  } finally {
+    if (old === undefined) delete process.env.BROWSER_HOME;
+    else process.env.BROWSER_HOME = old;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 test("certificate validation is on by default and each opt-out is explicit", () => {
   const pin = "A2zhuQ+CydB5hO6FByyj+ganUZZFSuywKBnFQKRKnPc=";

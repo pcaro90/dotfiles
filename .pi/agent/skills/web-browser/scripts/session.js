@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import {
   accessSync,
   constants,
@@ -17,9 +17,11 @@ import net from "node:net";
 import {
   Cdp,
   artifactPath,
+  browserAlive,
   cacheRoot,
   cli,
   debugPort,
+  insideBubblewrap,
   integerOption,
   isEndpointUp,
   isMain,
@@ -27,6 +29,7 @@ import {
   listPageTargets,
   managedEndpoint,
   parseTab,
+  pidNamespace,
   privateDirectory,
   processIdentity,
   readSessionState,
@@ -34,6 +37,7 @@ import {
   safeUrl,
   selectPageTarget,
   sleep,
+  startHint,
   takeValue,
   withLock,
   writeStateRecord,
@@ -41,12 +45,14 @@ import {
 import { deviceNote } from "./devices.js";
 
 export const usage = `Usage: session.js start|stop|status|tabs|close [options]
-start: [--headed | --headless] [--no-sandbox] [--port N]
+start: [--headed | --headless] [--no-sandbox] [--port N] [--foreground]
        [--profile [--profile-source DIR]] [--reset-profile]
 close: [--tab NUMBER|TARGET_ID]
 All commands: [--max-chars N]
 Defaults: headless, sandbox enabled, isolated reusable profile, port 9222, TLS validated.
 BROWSER_BIN overrides Chromium; BROWSER_HOME isolates all state/artifacts.
+--foreground keeps start running while Chrome lives and closes Chrome when stopped: run it as a
+background task where every shell call is a sandbox that kills what it started (Bubblewrap).
 --profile explicitly copies a real profile; use only with authorization and a closed source browser.
 --ignore-certs accepts any certificate for every site; --ignore-certs-spki pins leaf public
 keys and keeps validating everything else, so prefer it for a dev endpoint.`;
@@ -71,6 +77,7 @@ export const spkiKey = (pins) => [...(pins || [])].sort().join(",");
 export function parseStartArgs(argv, environment = process.env) {
   const options = {
     headless: true,
+    foreground: false,
     noSandbox: false,
     port: debugPort(environment),
     portExplicit: !!environment.BROWSER_DEBUG_PORT,
@@ -84,6 +91,7 @@ export function parseStartArgs(argv, environment = process.env) {
     if (arg === "--headed") options.headless = false;
     else if (arg === "--headless") options.headless = true;
     else if (arg === "--no-sandbox") options.noSandbox = true;
+    else if (arg === "--foreground") options.foreground = true;
     else if (arg === "--profile") options.profile = true;
     else if (arg === "--reset-profile") options.resetProfile = true;
     else if (arg === "--ignore-certs") options.ignoreCerts = true;
@@ -183,7 +191,7 @@ export function findChromium() {
       : "No Chrome/Chromium found. Install one or set BROWSER_BIN=/path/to/chrome.",
   );
 }
-export function chromeArguments(options, userDataDir) {
+export function chromeArguments(options, userDataDir, environment = process.env) {
   return [
     `--remote-debugging-port=${options.port}`,
     "--remote-debugging-address=127.0.0.1",
@@ -195,6 +203,17 @@ export function chromeArguments(options, userDataDir) {
     "--enable-automation",
     "--window-size=1280,800",
     ...(options.headless ? ["--headless=new"] : []),
+    ...(!options.headless && environment.WAYLAND_DISPLAY
+      ? ["--ozone-platform=wayland"]
+      : []),
+    // A visible window keeps rendering and running timers when hidden, covered or on another workspace.
+    ...(!options.headless
+      ? [
+          "--disable-backgrounding-occluded-windows",
+          "--disable-renderer-backgrounding",
+          "--disable-background-timer-throttling",
+        ]
+      : []),
     ...(options.noSandbox ? ["--no-sandbox"] : []),
     ...(options.ignoreCerts ? ["--ignore-certificate-errors"] : []),
     ...(options.ignoreCertsSpki?.length
@@ -204,6 +223,20 @@ export function chromeArguments(options, userDataDir) {
       : []),
     "about:blank",
   ];
+}
+/**
+ * Chrome's sandbox needs user namespaces. Inside Bubblewrap (PID 1 is bwrap) with nested user
+ * namespaces disabled, as in Pi's Environment bubble, bwrap is the sandbox: run Chrome without its own.
+ */
+export function nestedSandboxBlocked() {
+  if (!insideBubblewrap()) return false;
+  const probe = spawnSync("unshare", ["--user", "true"], { stdio: "ignore" });
+  return !probe.error && probe.status !== 0;
+}
+export function sandboxNote(options) {
+  if (options?.outerSandbox)
+    return "Chrome's own DISABLED: nested user namespaces are blocked inside Bubblewrap, which sandboxes the browser";
+  return options?.noSandbox ? "DISABLED (explicit opt-out)" : "enabled";
 }
 export function certificateNote(options) {
   if (options?.ignoreCerts) return "DISABLED for every site (--ignore-certs)";
@@ -236,17 +269,38 @@ function logTail(file) {
     return "(no browser log)";
   }
 }
-function assertProfileIdle(directory, label) {
+function canConnect(socketPath) {
+  return new Promise((resolve) => {
+    const socket = net.connect(socketPath);
+    const done = (result) => {
+      socket.destroy();
+      resolve(result);
+    };
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    // A socket that neither accepts nor refuses may still belong to a live browser.
+    socket.setTimeout(1000, () => done(true));
+  });
+}
+async function assertProfileIdle(directory, label) {
+  let lock;
   try {
-    const lock = readlinkSync(path.join(directory, "SingletonLock"));
-    const pid = Number(lock.slice(lock.lastIndexOf("-") + 1));
-    if (isProcessAlive(pid))
-      throw new Error(
-        `${label} profile is in use by pid ${pid}; stop that browser before copying, resetting, or launching it.`,
-      );
+    lock = readlinkSync(path.join(directory, "SingletonLock"));
   } catch (error) {
-    if (!["ENOENT", "EINVAL"].includes(error.code)) throw error;
+    if (["ENOENT", "EINVAL"].includes(error.code)) return;
+    throw error;
   }
+  const pid = Number(lock.slice(lock.lastIndexOf("-") + 1));
+  // A running Chrome answers on its singleton socket, under the shared /tmp. Prefer it to the pid,
+  // which in another PID namespace (a sandboxed shell call) may name an unrelated process.
+  let socket;
+  try {
+    socket = readlinkSync(path.join(directory, "SingletonSocket"));
+  } catch {}
+  if (socket ? await canConnect(socket) : isProcessAlive(pid))
+    throw new Error(
+      `${label} profile is in use (lock ${lock}); stop that browser before copying, resetting, or launching it.`,
+    );
 }
 function removeStaleProfileLocks(directory) {
   for (const name of [
@@ -285,9 +339,17 @@ async function startupConnection(url) {
   return new Cdp(socket);
 }
 export async function runStart(options) {
+  return (await startBrowser(options)).message;
+}
+/** Returns whether this call launched the browser, and the state it recorded. */
+async function startBrowser(options) {
   return withLock("action", async () => {
+    if (!options.noSandbox && nestedSandboxBlocked()) {
+      options.noSandbox = true;
+      options.outerSandbox = true;
+    }
     const existing = readSessionState();
-    if (existing && isProcessAlive(existing.pid)) {
+    if (existing && (await browserAlive(existing))) {
       await managedEndpoint();
       if (
         options.resetProfile ||
@@ -301,8 +363,22 @@ export async function runStart(options) {
         throw new Error(
           "Managed Chrome already runs with different options. Stop it before changing profile, port, mode, sandbox, or certificate handling.",
         );
-      return `Chrome already running on ${existing.port}; profile preserved.`;
+      return {
+        started: false,
+        message: `Chrome already running on ${existing.port}; profile preserved.`,
+      };
     }
+    // A plain start here would be killed with this shell call a moment later.
+    if (!options.foreground && insideBubblewrap())
+      throw new Error(`Not started. ${startHint()}`);
+    if (
+      !options.headless &&
+      !process.env.WAYLAND_DISPLAY &&
+      !process.env.DISPLAY
+    )
+      throw new Error(
+        "--headed needs a display, but neither WAYLAND_DISPLAY nor DISPLAY is set. In Pi's Environment bubble the Wayland socket is passed only when Pi itself runs in a Wayland session.",
+      );
     await assertPortFree(options.port);
     const binary = findChromium();
     const userDataDir = path.join(
@@ -311,7 +387,10 @@ export async function runStart(options) {
       options.profile ? "profile-copy" : "fresh-profile",
     );
     // Never reset/copy over a profile whose Chrome singleton belongs to a live process.
-    assertProfileIdle(userDataDir, "Managed destination");
+    await assertProfileIdle(userDataDir, "Managed destination");
+    // Idle: locks left by a browser that died (e.g. with its sandbox) would make Chrome hand off
+    // to a "running" instance whose pid now names another process, and exit.
+    removeStaleProfileLocks(userDataDir);
     if (options.resetProfile)
       rmSync(userDataDir, { recursive: true, force: true });
     privateDirectory(userDataDir);
@@ -337,7 +416,7 @@ export async function runStart(options) {
         throw new Error(
           "Profile source and destination must be separate directories",
         );
-      assertProfileIdle(source, "Source");
+      await assertProfileIdle(source, "Source");
       execFileSync(
         "rsync",
         [
@@ -388,16 +467,19 @@ export async function runStart(options) {
           } finally {
             cdp.close();
           }
-          writeStateRecord({
+          const state = {
             version: 2,
             pid: child.pid,
             processIdentity: identity,
+            pidns: pidNamespace(),
+            log,
             port: options.port,
             webSocketDebuggerUrl: version.webSocketDebuggerUrl,
             userDataDir,
             binary,
             headless: options.headless,
             noSandbox: options.noSandbox,
+            outerSandbox: !!options.outerSandbox,
             ignoreCerts: options.ignoreCerts,
             ignoreCertsSpki: options.ignoreCertsSpki,
             profileCopy: options.profile,
@@ -405,8 +487,13 @@ export async function runStart(options) {
             tabs: [],
             nextTab: 1,
             emulation: {},
-          });
-          return `Started ${binary}\nendpoint: 127.0.0.1:${options.port}\nprofile: ${userDataDir}\n${options.headless ? "headless" : "headed"}; sandbox ${options.noSandbox ? "DISABLED (explicit opt-out)" : "enabled"}\ncertificates: ${certificateNote(options)}\nlog: ${log}`;
+          };
+          writeStateRecord(state);
+          return {
+            started: true,
+            state,
+            message: `Started ${binary}\nendpoint: 127.0.0.1:${options.port}\nprofile: ${userDataDir}\n${options.headless ? "headless" : "headed"}; sandbox ${sandboxNote(options)}\ncertificates: ${certificateNote(options)}\nlog: ${log}`,
+          };
         }
         await sleep(150);
       }
@@ -427,11 +514,41 @@ export async function runStart(options) {
     }
   });
 }
+/**
+ * start --foreground: stay up while the browser lives, so a sandbox that ends with its command
+ * keeps it; SIGTERM, SIGINT or SIGHUP (task_stop) close it. Exits when the browser does.
+ */
+export async function runForeground(options) {
+  const { started, state, message } = await startBrowser(options);
+  if (!started)
+    throw new Error(
+      `${message}\n--foreground holds only a browser it starts; use the running one, or stop it first.`,
+    );
+  console.log(
+    `${message}\nHolding Chrome in the foreground; stopping this command closes it.`,
+  );
+  let stopped;
+  const close = (signal) => {
+    stopped ??= signal;
+    try {
+      process.kill(-state.pid, "SIGTERM");
+    } catch {}
+  };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"])
+    process.on(signal, () => close(signal));
+  while (await browserAlive(state)) await sleep(1000);
+  // session.js stop clears the state itself; clear it after a crash or a signal.
+  if (readSessionState()?.webSocketDebuggerUrl === state.webSocketDebuggerUrl)
+    writeStateRecord({});
+  return stopped
+    ? `Closed managed Chrome on ${stopped}.`
+    : `Managed Chrome exited. Log: ${state.log}`;
+}
 export async function runStop() {
   return withLock("action", async () => {
     const state = readSessionState();
     if (!state) return "No managed Chrome";
-    if (!isProcessAlive(state.pid)) {
+    if (!(await browserAlive(state))) {
       writeStateRecord({});
       return "Managed Chrome was already gone; state cleared.";
     }
@@ -444,8 +561,8 @@ export async function runStop() {
     } finally {
       cdp.close();
     }
-    for (let i = 0; i < 50 && isProcessAlive(state.pid); i++) await sleep(100);
-    if (isProcessAlive(state.pid))
+    for (let i = 0; i < 50 && (await browserAlive(state)); i++) await sleep(100);
+    if (await browserAlive(state))
       throw new Error(
         "Chrome has not exited; state retained. Inspect status rather than killing an unverified PID.",
       );
@@ -461,7 +578,7 @@ export async function runStatus() {
     const cdp = await Cdp.open();
     try {
       const pages = await listPageTargets(cdp);
-      return `endpoint: 127.0.0.1:${state.port} (verified)\nprofile: ${state.userDataDir}\nbinary: ${state.binary}\nsandbox: ${state.noSandbox ? "DISABLED" : "enabled"}\ncertificates: ${certificateNote(state)}\nPer-tab preferences (reapplied on every action/read):\n${pages.map((page) => `${page.tab}. ${page.targetId} · ${deviceNote(state.emulation?.[page.targetId])}`).join("\n")}`;
+      return `endpoint: 127.0.0.1:${state.port} (verified)\nprofile: ${state.userDataDir}\nbinary: ${state.binary}\nsandbox: ${sandboxNote(state)}\ncertificates: ${certificateNote(state)}\nPer-tab preferences (reapplied on every action/read):\n${pages.map((page) => `${page.tab}. ${page.targetId} · ${deviceNote(state.emulation?.[page.targetId])}`).join("\n")}`;
     } finally {
       cdp.close();
     }
@@ -494,7 +611,10 @@ export async function runTabs(close, selector) {
 export async function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) return usage;
   const [command = "status", ...rest] = argv;
-  if (command === "start") return runStart(parseStartArgs(rest));
+  if (command === "start") {
+    const options = parseStartArgs(rest);
+    return options.foreground ? runForeground(options) : runStart(options);
+  }
   if (command === "close") {
     if (rest.length && (rest.length !== 2 || rest[0] !== "--tab"))
       throw new Error("close accepts only --tab <number|id>");

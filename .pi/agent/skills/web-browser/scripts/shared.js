@@ -6,13 +6,15 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
 export const defaultDebugPort = 9222;
@@ -116,6 +118,64 @@ export function processIdentity(pid) {
     return null;
   }
 }
+/**
+ * Inside Bubblewrap (PID 1 is bwrap), as in Pi's Environment bubble, each shell call is a sandbox
+ * that kills everything it started when it returns: Chrome must be held by a background task.
+ */
+export function insideBubblewrap() {
+  try {
+    return readFileSync("/proc/1/comm", "utf8").trim() === "bwrap";
+  } catch {
+    return false;
+  }
+}
+const sessionScript = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "session.js",
+);
+/** How to start Chrome here: in a sandbox that dies with each call, only a held foreground start survives. */
+export function startHint() {
+  return insideBubblewrap()
+    ? `This shell is a sandbox that kills what it starts when the call returns. Start Chrome as a background task (bash_background, not bash): node ${sessionScript} start --foreground  (add --headed for a visible window)`
+    : `Run: node ${sessionScript} start`;
+}
+/** Each sandboxed shell call (Bubblewrap) may run in its own PID namespace, where recorded pids mean nothing. */
+export function pidNamespace() {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+}
+/**
+ * Whether a recorded {pid, identity|processIdentity, pidns} process still runs, or undefined when
+ * it was recorded in another PID namespace and cannot be checked by pid. Records without pidns
+ * predate this check and are read as local.
+ */
+export function recordedProcessAlive(record) {
+  if (record?.pidns && record.pidns !== pidNamespace()) return undefined;
+  const identity = record?.identity ?? record?.processIdentity;
+  return (
+    isProcessAlive(record?.pid) &&
+    (!identity || processIdentity(record.pid) === identity)
+  );
+}
+/** A lock from another PID namespace is trusted while younger than this (traces last minutes at most). */
+export const foreignLockMs = 10 * 60 * 1000;
+function lockHeld(record, file) {
+  const alive = recordedProcessAlive(record);
+  if (alive !== undefined) return alive;
+  try {
+    return Date.now() - statSync(file).mtimeMs < foreignLockMs;
+  } catch {
+    return false;
+  }
+}
+function lockOwner(record) {
+  return record?.pidns && record.pidns !== pidNamespace()
+    ? `pid ${record.pid} in another sandbox; treated as stale after ${foreignLockMs / 60000} minutes`
+    : `pid ${record?.pid}`;
+}
 export function debugPort(environment = process.env) {
   const raw = environment.BROWSER_DEBUG_PORT;
   return raw === undefined
@@ -135,12 +195,32 @@ export async function isEndpointUp(port) {
     return false;
   }
 }
+/**
+ * The managed browser still runs: by pid in its own PID namespace, otherwise by its debugging
+ * endpoint, whose WebSocket URL carries a UUID unique to that browser run.
+ */
+export async function browserAlive(state) {
+  if (!state?.webSocketDebuggerUrl) return false;
+  const local = recordedProcessAlive(state);
+  if (local !== undefined) return local;
+  try {
+    const version = await requestJson(
+      `http://127.0.0.1:${state.port}/json/version`,
+    );
+    return version.webSocketDebuggerUrl === state.webSocketDebuggerUrl;
+  } catch {
+    return false;
+  }
+}
 export async function managedEndpoint() {
   const state = readSessionState();
-  if (!state?.webSocketDebuggerUrl || !isProcessAlive(state.pid)) {
-    throw new Error("No verified managed Chrome. Run session.js start.");
+  const foreign = !!state?.pidns && state.pidns !== pidNamespace();
+  if (!state?.webSocketDebuggerUrl || (!foreign && !isProcessAlive(state.pid))) {
+    throw new Error(`No verified managed Chrome. ${startHint()}`);
   }
+  // From another PID namespace the pid is meaningless; the endpoint URL check below identifies it.
   if (
+    !foreign &&
     state.processIdentity &&
     processIdentity(state.pid) !== state.processIdentity
   )
@@ -153,7 +233,9 @@ export async function managedEndpoint() {
     `http://127.0.0.1:${state.port}/json/version`,
   ).catch(() => {
     throw new Error(
-      `Managed Chrome is not answering on ${state.port}; inspect session.js status.`,
+      foreign
+        ? `Managed Chrome (started in another sandbox) is not answering on ${state.port}; it has exited, or died with the call that started it. ${startHint()}`
+        : `Managed Chrome is not answering on ${state.port}; inspect session.js status.`,
     );
   });
   if (version.webSocketDebuggerUrl !== state.webSocketDebuggerUrl)
@@ -174,13 +256,9 @@ export async function withLock(
     const traceFile = path.join(cacheRoot(), "trace.lock");
     try {
       const trace = JSON.parse(readFileSync(traceFile, "utf8"));
-      if (
-        isProcessAlive(trace.pid) &&
-        (!trace.identity || processIdentity(trace.pid) === trace.identity) &&
-        trace.token !== bypassTraceToken
-      ) {
+      if (lockHeld(trace, traceFile) && trace.token !== bypassTraceToken) {
         throw new Error(
-          `A trace is active (pid ${trace.pid}); unrelated browser actions are blocked until it finishes.`,
+          `A trace is active (${lockOwner(trace)}); unrelated browser actions are blocked until it finishes.`,
         );
       }
     } catch (error) {
@@ -205,6 +283,7 @@ export async function withLock(
           JSON.stringify({
             pid: process.pid,
             identity: processIdentity(process.pid),
+            pidns: pidNamespace(),
             token,
           }),
         );
@@ -224,13 +303,9 @@ export async function withLock(
           `Browser lock is incomplete: ${file}. Another command may be starting; retry later.`,
         );
       }
-      if (
-        isProcessAlive(previous.pid) &&
-        (!previous.identity ||
-          processIdentity(previous.pid) === previous.identity)
-      )
+      if (lockHeld(previous, file))
         throw new Error(
-          `Another ${name} command is running (pid ${previous.pid}); wait for it to finish.`,
+          `Another ${name} command is running (${lockOwner(previous)}); wait for it to finish.`,
         );
       // Serialize stale-lock recovery too: otherwise two recoverers can unlink a
       // newly acquired live lock between their stale check and unlink.
@@ -251,6 +326,7 @@ export async function withLock(
           JSON.stringify({
             pid: process.pid,
             identity: processIdentity(process.pid),
+            pidns: pidNamespace(),
           }),
         );
         const current = JSON.parse(readFileSync(file, "utf8"));

@@ -13,6 +13,7 @@ Run the bundled CDP scripts with `node`, from this skill directory. When working
 
 ```bash
 node scripts/session.js start                 # headless; sandbox enabled; port 9222
+                                              # in a sandboxed shell (Pi's bubble): see below
 node scripts/session.js status
 node scripts/session.js tabs
 node scripts/nav.js https://example.com
@@ -31,6 +32,17 @@ node scripts/session.js start --ignore-certs-spki "$SPKI"
 `--ignore-certs` instead accepts any certificate for **every** site in that browser; treat it as a last resort for throwaway local work. The choice is fixed for the life of the browser — `stop` first, and read the `certificates:` line in `start`/`status` before trusting what a page shows. A manually accepted warning (typing through the interstitial) is remembered by the profile and masks the problem for later runs.
 
 Keep the default isolated, reusable profile. Cookies survive restarts. State and artifacts live in `~/.cache/agent-web`; set `BROWSER_HOME` to a separate directory for another browser/session. Stop with `session.js stop`. Inspect the reported Chrome log before considering `--no-sandbox`; use that flag only for a diagnosed sandbox restriction.
+
+**Sandboxed shells (Pi's Environment bubble).** Each shell call there is a sandbox that kills everything it started when it returns, so a plain `start` is refused. Start Chrome as a background task that stays in the foreground, and run every other command with ordinary shell calls; the error messages repeat the exact command:
+
+```bash
+node /absolute/path/to/scripts/session.js start --foreground            # via bash_background, not bash
+node /absolute/path/to/scripts/session.js start --foreground --headed   # visible window over Wayland
+```
+
+Stopping that task (`task_stop`) closes Chrome; `session.js stop` ends the task. Do not replace this with `start` plus `sleep` or `&`. Other calls verify the browser through its debugging endpoint, since its pid is not visible from their PID namespace. Inside Bubblewrap with nested user namespaces disabled, `start` turns off Chrome's own sandbox itself and says so on the `sandbox:` line; bwrap sandboxes the browser.
+
+There is no GPU there: EGL/ANGLE (`EGL_NOT_INITIALIZED`), `drmGetDevices2` and DBus/UPower errors in the Chrome log are expected noise, not the cause of a failure. A headed window uses Wayland; you cannot inspect it with X11 tools, and need not: `shot.js` shows what the window renders, and the user sees the window itself.
 
 Use `--tab NUMBER` or the full target ID from `session.js tabs` when the target matters. Numbers remain stable **within a browser run**, including after other tabs close; they are not array indices or persistent identities across restarts. Without `--tab`, commands use the last selected live tab. Open another with `nav.js URL --new`. Do not run unrelated browser commands during a trace; foreground actions are serialized, but a trace deliberately overlaps its action.
 
