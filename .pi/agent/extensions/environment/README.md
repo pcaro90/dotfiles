@@ -140,7 +140,7 @@ path; `/env direct` can be selected explicitly to repair a broken config if nece
 New sessions start with:
 
 - The local project root and host **`/tmp` shared RW**.
-- Configured toolchain roots, selected runtime/DNS/certificate files, and optionally PATH
+- Configured toolchain roots, selected runtime/DNS/certificate/font configuration files, and optionally PATH
   directories and executable symlink targets **RO**. System/user installations use the same policy.
 - **All loaded local skill directories RO**, independently of the SSH skill selection.
 - A **session-private home and caches**, mounted at the usual home path. Storage lives below
@@ -148,7 +148,16 @@ New sessions start with:
 - A fresh procfs and minimal `/dev`, isolated PID/IPC/user namespaces, no capabilities,
   and no inherited arbitrary environment variables or shell startup hooks.
 - **Open network**, including services reachable from the host network. There is no
-  destination/domain filtering in this version.
+  destination/domain filtering in this version. This includes unauthenticated loopback
+  services such as a host browser's remote-debugging port (CDP): accepted risk.
+- **The host Wayland socket**, when Pi runs with `WAYLAND_DISPLAY`: only that socket, mounted
+  as `wayland-0` in a bubble-private `XDG_RUNTIME_DIR` (`/run/user/<uid>`), not the host's
+  other runtime sockets. It lets headed browsers and GUI tools open windows. A Wayland client
+  can also use the compositor's other protocols; on wlroots (Sway) `wlr-data-control` lets it
+  read and set the clipboard without focus. This is an accepted risk. `DISPLAY` and
+  Xauthority are not passed, but Xwayland also listens on an abstract socket
+  (`@/tmp/.X11-unix/X0`), reachable through the shared network namespace; Sway's Xwayland
+  has no authentication, so X11 clients remain reachable with `DISPLAY=:0` (known, open).
 - Personal SSH agent, Git configuration, Docker socket, and external MCP tool calls **off**.
 
 Skills retain the absolute names Pi advertises, even if their directories are symlinks
@@ -246,7 +255,9 @@ nonexistent socket path, and a path that is not a socket.
 Each operation uses an immutable policy snapshot and each subprocess gets a new bubble.
 Grant/revoke affects new operations only. Existing executions retain their original access.
 A Bash call is ephemeral: its PID namespace is torn down when its main shell exits, including
-background children; use `bash_background` for long-running processes (see below). The
+background children; use `bash_background` for long-running processes (see below). Programs
+that record pids (lock files, browser sessions) see different PID namespaces in each call: the
+web-browser skill keeps Chrome in a `bash_background` task with `session.js start --foreground`. The
 filesystem project, shared `/tmp`, and session-private home preserve data between calls.
 
 The model receives actionable bubble errors. Some Bash errors cannot reliably distinguish

@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { defaultReadPaths, loadConfig, parseConfig, selectAgentSocket, type EnvironmentConfig } from "../config.js";
 import { applyResource, decodeState, initialState, refreshReadProfile, restoreState, STATE_ENTRY } from "../state.js";
-import { BUBBLE_AGENT_SOCKET, bubbleArguments, bubbleEnvironment, bubbleMounts, privateHome, requireSocket, sshEnvironment } from "../backends.js";
+import { BUBBLE_AGENT_SOCKET, BUBBLE_RUNTIME_DIR, BUBBLE_WAYLAND_DISPLAY, bubbleArguments, bubbleEnvironment, bubbleMounts, privateHome, requireSocket, sshEnvironment, waylandSocket } from "../backends.js";
 
 const root = mkdtempSync("/tmp/pi-environment-config-"), home = join(root, "home"), bin = join(root, "bin"), tools = join(home, "tools"), project = join(root, "project");
 for (const dir of [home, bin, tools, project]) mkdirSync(dir, { recursive: true });
@@ -66,6 +66,22 @@ describe("agent source priority", () => {
 			const allowed = { ...state, sshAgent: true }, mounts = bubbleMounts(allowed, root, [], sources);
 			expect(mounts.find((mount) => mount.path === BUBBLE_AGENT_SOCKET)).toMatchObject({ source: socket, access: "ro" });
 			expect(bubbleEnvironment(allowed, sources).SSH_AUTH_SOCK).toBe(BUBBLE_AGENT_SOCKET);
+		} finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+	});
+	test("the host Wayland socket is passed alone, under a private runtime directory", async () => {
+		const runtime = join(root, "runtime"), socket = join(runtime, "wayland-7"), server = createServer();
+		mkdirSync(runtime, { recursive: true });
+		await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
+		try {
+			expect(waylandSocket({ WAYLAND_DISPLAY: "wayland-7", XDG_RUNTIME_DIR: runtime })).toBe(socket);
+			expect(waylandSocket({ WAYLAND_DISPLAY: socket })).toBe(socket);
+			expect(waylandSocket({ WAYLAND_DISPLAY: "missing", XDG_RUNTIME_DIR: runtime })).toBeUndefined();
+			expect(waylandSocket({})).toBeUndefined();
+			const state = initialState(project, []), sources = { wayland: socket };
+			expect(bubbleMounts(state, root, [], sources).find((m) => m.source === socket)).toMatchObject({ path: `${BUBBLE_RUNTIME_DIR}/${BUBBLE_WAYLAND_DISPLAY}`, access: "ro" });
+			expect(bubbleEnvironment(state, sources)).toMatchObject({ XDG_RUNTIME_DIR: BUBBLE_RUNTIME_DIR, WAYLAND_DISPLAY: BUBBLE_WAYLAND_DISPLAY });
+			expect(bubbleEnvironment(state, {}).WAYLAND_DISPLAY).toBeUndefined();
+			expect(bubbleEnvironment(state, {}).DISPLAY).toBeUndefined();
 		} finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
 	});
 });

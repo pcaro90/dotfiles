@@ -11,7 +11,7 @@ export interface EnvironmentConfig {
 const runtimeFiles = [
 	"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/resolv.conf", "/etc/hosts",
 	"/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/localtime", "/etc/ssl/certs",
-	"/etc/ca-certificates", "/etc/pki", "/etc/alternatives",
+	"/etc/ca-certificates", "/etc/pki", "/etc/alternatives", "/etc/fonts",
 ];
 const systemAliases = new Set(["/bin", "/sbin", "/lib", "/lib64"]);
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);

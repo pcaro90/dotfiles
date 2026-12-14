@@ -17,8 +17,18 @@ export interface Mount { path: string; source: string; access: "ro" | "rw"; priv
 const aliases: Record<string, string> = { "/bin": "usr/bin", "/sbin": "usr/bin", "/lib": "usr/lib", "/lib64": "usr/lib", "/var/run": "../run" };
 
 export const BUBBLE_AGENT_SOCKET = "/run/environment/ssh-agent.sock";
-interface SocketSources { agent?: string; docker?: string }
-function socketSources(): SocketSources { return { agent: selectAgentSocket(), docker: dockerSocket() }; }
+/** The bubble's XDG_RUNTIME_DIR holds only the Wayland socket, not the host's other runtime sockets. */
+export const BUBBLE_RUNTIME_DIR = `/run/user/${process.getuid?.() ?? 1000}`;
+export const BUBBLE_WAYLAND_DISPLAY = "wayland-0";
+interface SocketSources { agent?: string; docker?: string; wayland?: string }
+function socketSources(): SocketSources { return { agent: selectAgentSocket(), docker: dockerSocket(), wayland: waylandSocket() }; }
+/** The Pi host's Wayland socket, if it runs in a Wayland session. Always passed to the bubble (headed browsers, GUI tools). */
+export function waylandSocket(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const display = env.WAYLAND_DISPLAY;
+	if (!display) return undefined;
+	const path = display.startsWith("/") ? display : resolve(env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, display);
+	try { return statSync(path).isSocket() ? realpathSync(path) : undefined; } catch { return undefined; }
+}
 /** The SSH broker may use the agent without granting the socket to the bubble. */
 export function sshEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 	const env = { ...process.env, ...extra };
@@ -88,6 +98,7 @@ export function bubbleMounts(state: EnvironmentState, sessionId: string, skillRo
 		const config = resolve(homedir(), ".docker");
 		if (existsSync(config)) add(config, "ro");
 	}
+	if (sockets.wayland) add(`${BUBBLE_RUNTIME_DIR}/${BUBBLE_WAYLAND_DISPLAY}`, "ro", sockets.wayland);
 	const ordered = [...mounts.values()].sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path));
 	const effective: Mount[] = [];
 	for (const mount of ordered) {
@@ -115,6 +126,7 @@ export function bubbleEnvironment(state: EnvironmentState, sockets = socketSourc
 	if (process.env.TZ) env.TZ = process.env.TZ;
 	if (state.sshAgent) { requireSocket(sockets.agent, "SSH agent"); env.SSH_AUTH_SOCK = BUBBLE_AGENT_SOCKET; }
 	if (state.docker) env.DOCKER_HOST = `unix://${requireSocket(sockets.docker, "Docker")}`;
+	if (sockets.wayland) { env.XDG_RUNTIME_DIR = BUBBLE_RUNTIME_DIR; env.WAYLAND_DISPLAY = BUBBLE_WAYLAND_DISPLAY; }
 	return env;
 }
 export function bubbleArguments(state: EnvironmentState, mounts: Mount[], command: string, sockets = socketSources()): string[] {
