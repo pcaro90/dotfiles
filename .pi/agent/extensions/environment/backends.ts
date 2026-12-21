@@ -204,8 +204,7 @@ export async function resolveSshTarget(input: string, program = "ssh"): Promise<
 	return { host, cwd, home };
 }
 export function remotePath(path: string, remote: Remote): string {
-	const p = path.startsWith("@") ? path.slice(1) : path;
-	return posix.resolve(remote.cwd, p === "~" ? remote.home : p.startsWith("~/") ? posix.join(remote.home, p.slice(2)) : p);
+	return posix.resolve(remote.cwd, path === "~" ? remote.home : path.startsWith("~/") ? posix.join(remote.home, path.slice(2)) : path);
 }
 export function bubbleFailure(error: unknown): Error {
 	const message = error instanceof Error ? error.message : String(error);

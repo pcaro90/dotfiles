@@ -231,9 +231,8 @@ export default function environment(pi: ExtensionAPI): void {
 			if (state.mode !== "ssh") return { backend: backend(), path: expandPath(path, state.localRoot) };
 			// Mutations always belong to SSH. Local read exceptions require an explicit
 			// absolute skill/artifact path, never a realpath lookup of an arbitrary remote name.
-			const requested = path.startsWith("@") ? path.slice(1) : path;
-			if (!mutation && isAbsolute(requested)) {
-				const local = resolve(requested);
+			if (!mutation && isAbsolute(path)) {
+				const local = resolve(path);
 				const skill = allSkills.find((s) => inside(local, resolve(s.baseDir)));
 				if (skill) {
 					if (!selectedSkills().some((s) => s.name === skill.name)) throw new Error(`Skill ${skill.name} is not enabled in SSH mode. The user can change this with /env skills.`);

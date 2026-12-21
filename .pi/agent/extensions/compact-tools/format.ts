@@ -47,7 +47,7 @@ export function readPresentation(row: ToolRow): ReadPresentation {
 	const raw = row.args.file_path ?? row.args.path;
 	const fallback = { title: "read", label: shortenPath(raw, row.context?.cwd) };
 	if (typeof raw !== "string" || !raw) return fallback;
-	let path = raw.replace(/^@/, "").replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
+	let path = raw;
 	if (path === "~") path = homedir();
 	else if (path.startsWith("~/")) path = homedir() + path.slice(1);
 	if (path.startsWith("file://")) {

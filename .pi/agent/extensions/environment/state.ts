@@ -35,8 +35,7 @@ export type Resource =
 	| { type: "mcp"; server: string };
 
 export function expandPath(path: string, cwd: string, home = homedir()): string {
-	const p = path.startsWith("@") ? path.slice(1) : path;
-	return resolve(cwd, p === "~" ? home : p.startsWith("~/") ? resolve(home, p.slice(2)) : p);
+	return resolve(cwd, path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
 }
 /** Resolve existing ancestors too, so a not-yet-created file cannot bypass a grant through a symlink. */
 export function canonicalPath(path: string): string {

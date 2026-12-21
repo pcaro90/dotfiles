@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { convertToLlm, createCodemodeExtension, discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import environment, { localSkillScript, withoutDocs } from "../index.js";
-import { applyResource, canonicalPath, commandWords, decodeState, initialState, policyKey, restoreState, STATE_ENTRY, type EnvironmentState } from "../state.js";
+import { applyResource, canonicalPath, commandWords, decodeState, expandPath, initialState, policyKey, restoreState, STATE_ENTRY, type EnvironmentState } from "../state.js";
 import { backendCapture, bubbleBackend, directBackend, parseSshTarget, privateHome, probeBubble, remotePath, resolveSshTarget, sshBackend } from "../backends.js";
 import { runProcess, shellQuote } from "../process.js";
 import { resources } from "../ui.js";
@@ -120,6 +120,10 @@ describe("state and argument handling", () => {
 		expect(parseSshTarget("user@[::1]:/a:b")).toEqual({ host: "user@[::1]", path: "/a:b" });
 		expect(() => parseSshTarget("-oProxyCommand=bad")).toThrow();
 		expect(remotePath("~/x", { host: "h", cwd: "/work", home: "/root" })).toBe("/root/x");
+	});
+	test("paths are used as written: a leading @ belongs to the name", () => {
+		expect(expandPath("@types/global.d.ts", "/work")).toBe("/work/@types/global.d.ts");
+		expect(remotePath("@types/global.d.ts", { host: "h", cwd: "/work", home: "/root" })).toBe("/work/@types/global.d.ts");
 	});
 	test("docs filter only removes the docs section and preserves local instructions", () => {
 		const messages = [{ role: "system", content: "", sections: { docs: "local docs", cwd: "/remote", project_context: "local AGENTS.md", preamble: "keep" } }, { role: "user", content: "hello" }];
