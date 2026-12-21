@@ -11,7 +11,7 @@ writeFileSync(join(bin, "ssh"), '#!/bin/bash\nexec /bin/bash -c "${@: -1}"\n'); 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 function client(flags: string[], fakeSsh = false, extensionDir = join(import.meta.dir, "..")): RpcClient {
 	return new RpcClient({
-		cliPath: join(import.meta.dir, "../node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), cwd: local,
+		cliPath: join(import.meta.dir, "../../node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), cwd: local,
 		args: ["--offline", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-approve", "-e", extensionDir, ...flags],
 		env: fakeSsh ? { PATH: `${bin}:${process.env.PATH}` } : undefined,
 	});

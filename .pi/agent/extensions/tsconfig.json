@@ -9,5 +9,5 @@
     "types": ["node", "bun"],
     "typeRoots": ["./environment/node_modules/@types"]
   },
-  "include": ["*.ts", "tests/*.ts", "compact-tools/*.ts", "compact-tools/tests/*.ts"]
+  "include": ["*.ts", "tests/*.ts", "compact-tools/*.ts", "compact-tools/tests/*.ts", "environment/*.ts", "environment/tests/*.ts"]
 }

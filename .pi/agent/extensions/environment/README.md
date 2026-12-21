@@ -397,14 +397,14 @@ queues. File tools use local hashed proxy names bound to their actual target for
 path normalization and mutation queue keys. Remote paths such as `/root/file` are not
 canonicalized or probed against the host filesystem by those native helpers.
 
-Development dependencies are optional for Pi itself, which supplies the extension imports.
-For reproducible checks:
+The dev dependencies here are only TypeScript and the Node/Bun types, which `../test.sh` uses to
+check every extension. Pi itself is not one of them: the tests, including those that launch its
+CLI, run against the installed Pi that `test.sh` links, so they always go through it:
 
 ```sh
-cd ~/.pi/agent/extensions/environment
-bun install --ignore-scripts --frozen-lockfile
-bun run typecheck
-bun test tests
+cd ~/.pi/agent/extensions
+(cd environment && bun install --ignore-scripts --frozen-lockfile)  # once
+./test.sh
 ```
 
 Tests exercise real Bubblewrap, the four Pi tools, actual QuickJS codemode calls, sockets,
@@ -422,11 +422,8 @@ fallback changes without model requests. The interactive panel uses standard TUI
 
 Run the full suite **from the host/direct mode**: a bubble deliberately disables nested
 user namespaces, so it cannot launch the additional Bubblewrap environments used by the
-boundary tests. Presentation and actual-CLI fixture tests can run from a bubble:
-
-```sh
-bun test tests/presentation.test.ts tests/cli.test.ts
-```
+boundary tests. From a bubble, `test.sh` detects it and runs only the presentation and
+actual-CLI fixture tests of this extension.
 
 For an explicitly authorized live destination, opt in from a host terminal with working
 SSH authentication. The checks run `pwd` and `hostname`, including `host:/tmp`, and start
@@ -434,5 +431,5 @@ two short `sleep` tasks whose pid/log files under the remote `/tmp` are removed 
 (`localhost` works if a local sshd accepts your key):
 
 ```sh
-PI_ENVIRONMENT_LIVE_SSH=user@host bun test tests/cli.test.ts
+PI_ENVIRONMENT_LIVE_SSH=user@host ../test.sh
 ```

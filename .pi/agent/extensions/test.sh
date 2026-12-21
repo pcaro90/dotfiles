@@ -48,8 +48,8 @@ echo "== typecheck"; "$tsc" -p tsconfig.json
 echo "== extension tests"; bun test ./tests/
 echo "== compact-tools"; PI_PACKAGE_DIR=$pkg node compact-tools/tests/run.mjs
 if [[ $boundary == yes ]]; then
-	echo "== environment"; (cd environment && "$tsc" --noEmit -p . && bun test tests)
+	echo "== environment"; bun test ./environment/tests/
 else
 	# The only environment files that use no Bubblewrap; the rest needs host user namespaces.
-	echo "== environment (no Bubblewrap: presentation and CLI only)"; (cd environment && "$tsc" --noEmit -p . && bun test tests/presentation.test.ts tests/cli.test.ts)
+	echo "== environment (no Bubblewrap: presentation and CLI only)"; bun test ./environment/tests/presentation.test.ts ./environment/tests/cli.test.ts
 fi
