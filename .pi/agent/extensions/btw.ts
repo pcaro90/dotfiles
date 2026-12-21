@@ -317,7 +317,8 @@ export default function btw(pi: ExtensionAPI) {
 	let thread: BtwTurn[] = [];
 	let pending: Pending | undefined;
 	let status = "Ready";
-	let abort: AbortController | undefined;
+	/** Shared by the requests in flight; see cancelRequests. */
+	let requests = new AbortController();
 	let draft = "";
 	let overlay: { refresh(): void; close(): void } | undefined;
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -333,6 +334,14 @@ export default function btw(pi: ExtensionAPI) {
 	const setStatus = (text: string) => {
 		status = text;
 		refresh();
+	};
+	/**
+	 * The thread was reset or the session changed. By the time a request rejects its ctx may be stale,
+	 * and using it then would be an unhandled rejection, which ends Pi: aborted requests report nothing.
+	 */
+	const cancelRequests = () => {
+		requests.abort();
+		requests = new AbortController();
 	};
 	const notify = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error") => {
 		if (ctx.hasUI) ctx.ui.notify(message, level);
@@ -406,11 +415,11 @@ export default function btw(pi: ExtensionAPI) {
 	async function runQuestion(ctx: ExtensionContext, question: string, prompt: string): Promise<void> {
 		if (pending && !pending.error) return notify(ctx, "BTW is still answering the previous question.", "warning");
 		pending = { question, answer: "", tools: [] };
-		abort = new AbortController();
+		const { signal } = requests;
 		setStatus(`Asking ${ctx.model?.id ?? ""}…`);
 		try {
 			const text = (thread.length ? NEXT_PREFIX : FIRST_PREFIX) + (ctx.isIdle() ? "" : BUSY_NOTE) + prompt;
-			const result = await ask(ctx, text, abort.signal);
+			const result = await ask(ctx, text, signal);
 			const turn: BtwTurn = { question, ...result, provider: ctx.model!.provider, model: ctx.model!.id, timestamp: Date.now() };
 			thread.push(turn);
 			pi.appendEntry(ENTRY_TYPE, turn);
@@ -419,18 +428,18 @@ export default function btw(pi: ExtensionAPI) {
 			if (!overlay && !ctx.hasUI) console.log(turn.answer);
 			else if (!overlay) notify(ctx, ctx.mode === "tui" ? "BTW answered; /btw to read it." : `BTW: ${turn.answer}`, "info");
 		} catch (error) {
+			if (signal.aborted) return;
 			const message = error instanceof Error ? error.message : String(error);
 			if (pending) pending.error = message;
 			setStatus("BTW request failed.");
 			if (!overlay) notify(ctx, `BTW: ${message}`, "error");
 		} finally {
-			abort = undefined;
 			refresh();
 		}
 	}
 
 	function resetThread(persist: boolean): void {
-		abort?.abort();
+		cancelRequests();
 		thread = [];
 		pending = undefined;
 		draft = "";
@@ -441,14 +450,17 @@ export default function btw(pi: ExtensionAPI) {
 
 	async function injectSummary(ctx: ExtensionContext): Promise<void> {
 		if (!thread.length) return notify(ctx, "No BTW thread to summarize.", "warning");
+		if (pending && !pending.error) return notify(ctx, "BTW is still answering the previous question.", "warning");
+		const { signal } = requests;
 		try {
-			const { answer, usage } = await ask(ctx, SUMMARY_PROMPT, new AbortController().signal);
+			const { answer, usage } = await ask(ctx, SUMMARY_PROMPT, signal);
 			const message = `Summary of my BTW side conversation:\n\n${answer}`;
 			if (ctx.isIdle()) pi.sendUserMessage(message);
 			else pi.sendUserMessage(message, { deliverAs: "followUp" });
 			resetThread(true);
 			notify(ctx, `Injected the BTW summary into the main chat (${formatUsage(usage)}).`, "info");
 		} catch (error) {
+			if (signal.aborted) return;
 			notify(ctx, `BTW summary failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 		}
 	}
@@ -503,7 +515,7 @@ export default function btw(pi: ExtensionAPI) {
 	}
 
 	function restoreThread(ctx: ExtensionContext): void {
-		abort?.abort();
+		cancelRequests();
 		overlay?.close();
 		pending = undefined;
 		status = "Ready";
@@ -538,7 +550,7 @@ export default function btw(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => restoreThread(ctx));
 	pi.on("session_tree", (_event, ctx) => restoreThread(ctx));
 	pi.on("session_shutdown", () => {
-		abort?.abort();
+		cancelRequests();
 		overlay?.close();
 	});
 }

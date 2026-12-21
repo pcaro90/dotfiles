@@ -83,3 +83,31 @@ test("a BTW answer records its usage for the footer and /session, outside the mo
 	expect(recorded).toEqual([{ kind: "btw", provider: "fixture", model: "fixture-model", usage: spent }]);
 	expect(sm.getEntries().some((entry) => entry.type === "custom" && entry.customType === "btw-thread-entry")).toBe(true);
 });
+
+test("a question or summary in flight when the session changes ends without touching the stale ctx", async () => {
+	for (const args of ["a question", "inject"]) {
+		const sm = SessionManager.inMemory("/tmp");
+		if (args === "inject") sm.appendCustomEntry("btw-thread-entry", { question: "q", answer: "a", messages: [], usage });
+		const commands = new Map<string, any>(), handlers = new Map<string, Function>();
+		btw({
+			registerCommand: (name: string, command: any) => commands.set(name, command), on: (name: string, handler: Function) => handlers.set(name, handler),
+			appendEntry() {}, appendUsage() {}, getThinkingLevel: () => "off",
+		} as any);
+		let stale = false, started = false;
+		// Like Pi's: every property of a ctx throws once its session has been replaced or reloaded.
+		const ctx: any = new Proxy({
+			mode: "print", hasUI: false, isIdle: () => true, sessionManager: sm, model: { provider: "fixture", id: "fixture-model" },
+			modelRegistry: { streamSimple: (_model: unknown, _context: unknown, { signal }: { signal: AbortSignal }) => {
+				started = true;
+				const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => setTimeout(() => reject(new Error("aborted")), 5)));
+				return { async *[Symbol.asyncIterator]() { await aborted; }, result: () => aborted };
+			} },
+		}, { get: (target: any, key) => { if (stale) throw new Error("This extension ctx is stale"); return target[key]; } });
+		handlers.get("session_start")!({}, ctx);
+		const running = commands.get("btw").handler(args, ctx);
+		expect(started).toBe(true);
+		handlers.get("session_shutdown")!({}, ctx);
+		stale = true;
+		expect(await running).toBeUndefined();
+	}
+});
