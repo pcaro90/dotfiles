@@ -79,6 +79,7 @@
     assign [app_id="firefox"] $2
     assign [app_id="org.telegram.desktop"] $3
     assign [app_id="chrome-twitter.com__-Twitter"] $3
+    assign [class="(?i)twitter"] $3
     assign [app_id="obsidian"] $7
     assign [app_id="org.keepassxc.KeePassXC"] $8
     assign [app_id="org.mozilla.Thunderbird"] $9
@@ -285,6 +286,11 @@
     timeout 5 'if pgrep -x swaylock; then swaymsg "output * power off"; fi' \
         resume 'swaymsg "output * power on"' \
     before-sleep 'swaylock -f -c 000000'
+
+    # Gamepad input never reaches the seat, so swayidle can't see it:
+    # inhibit idle for Steam games while focused and for any fullscreen window
+    for_window [class="^steam_app_"] inhibit_idle focus
+    for_window [all] inhibit_idle fullscreen
 
     ### Auto-stream mode
     exec_always "test -f ~/.cache/stream_pending && \
