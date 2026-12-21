@@ -7,6 +7,11 @@
 #
 #   ./test.sh                      everything
 #   PI_PACKAGE_DIR=/path ./test.sh   a different @earendil-works/pi-coding-agent directory
+#
+# The environment boundary tests create their own Bubblewrap sandboxes. Bubblewrap disables nested
+# user namespaces inside a sandbox, so from inside one they fail with ENOSPC and look like breakage.
+# The probe below tells the two apart: a nested run keeps typechecking and every other test and
+# limits environment to its Bubblewrap-free files, saying so. Run from the host for the full suite.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -22,6 +27,16 @@ pkg=$(readlink -f "$PI_PACKAGE_DIR")
 tsc=$here/environment/node_modules/.bin/tsc
 [[ -x $tsc ]] || { echo "Missing $tsc: run bun install in environment/ first" >&2; exit 1; }
 
+boundary=yes
+if ! command -v bwrap >/dev/null; then
+	echo "bwrap is not on PATH: skipping every test that needs Bubblewrap (run from a host with it)" >&2
+	boundary=no
+# The flags matter: --disable-userns is what makes nesting fail, so the probe must use them.
+elif ! bwrap --unshare-all --unshare-user --share-net --die-with-parent --new-session --cap-drop ALL --disable-userns --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
+	echo "Inside a bubble: running everything except the Bubblewrap boundary tests (use host or direct mode for those)" >&2
+	boundary=no
+fi
+
 link=$here/node_modules
 [[ -e $link || -L $link ]] && { echo "$link already exists; remove it first" >&2; exit 1; }
 ln -s "$(dirname "$(dirname "$pkg")")" "$link"
@@ -32,4 +47,9 @@ cd "$here"
 echo "== typecheck"; "$tsc" -p tsconfig.json
 echo "== extension tests"; bun test ./tests/
 echo "== compact-tools"; PI_PACKAGE_DIR=$pkg node compact-tools/tests/run.mjs
-echo "== environment"; (cd environment && "$tsc" --noEmit -p . && bun test tests)
+if [[ $boundary == yes ]]; then
+	echo "== environment"; (cd environment && "$tsc" --noEmit -p . && bun test tests)
+else
+	# The only environment files that use no Bubblewrap; the rest needs host user namespaces.
+	echo "== environment (no Bubblewrap: presentation and CLI only)"; (cd environment && "$tsc" --noEmit -p . && bun test tests/presentation.test.ts tests/cli.test.ts)
+fi
