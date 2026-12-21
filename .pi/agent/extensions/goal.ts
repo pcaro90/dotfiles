@@ -30,7 +30,9 @@
  * Background tasks (environment's bash_background): a run that ends without tool calls while
  * tasks still run is waiting for them. The goal then does not continue nor count the run as
  * idle; the task's exit message starts the next run. The footer shows "◎ waiting". A task that
- * never exits (a dev server) leaves the goal waiting until the user writes or stops it.
+ * never exits (a dev server) leaves the goal waiting until the user writes or stops the task with
+ * /env tasks. /goal resume also continues an active goal that sits idle, such as one restored by a
+ * /reload or a resumed session.
  *
  *   /goal [objective | edit | pause | resume | clear | budget <tokens|off>]
  */
@@ -353,11 +355,17 @@ export default function goalExtension(pi: ExtensionAPI) {
 	});
 
 	pi.events.on("environment:tasks", (data) => {
-		backgroundTasks = (data as { running?: number } | undefined)?.running ?? 0;
+		const { running = 0, stopped = false } = (data ?? {}) as { running?: number; stopped?: boolean };
+		backgroundTasks = running;
+		// A stopped task sends no exit message, so nothing else would continue the goal.
+		if (waiting && stopped && !running && sessionCtx) startRun(sessionCtx, "continue");
 	});
 
-	pi.on("agent_start", async () => {
-		waiting = false;
+	pi.on("agent_start", async (_event, ctx) => {
+		if (waiting) {
+			waiting = false;
+			updateStatus(ctx);
+		}
 		runError = undefined;
 		runToolCalls = 0;
 		runStartedAt = goal?.status === "active" ? Date.now() : null;
@@ -509,7 +517,7 @@ export default function goalExtension(pi: ExtensionAPI) {
 				}
 				case "resume": {
 					if (!goal) return ctx.ui.notify("No goal set. Usage: /goal <objective>", "info");
-					if (goal.status === "active") return ctx.ui.notify("The goal is already active.", "info");
+					if (goal.status === "active") return ctx.isIdle() ? startRun(ctx, "continue") : ctx.ui.notify("The goal is already active.", "info");
 					if (goal.status === "complete") return ctx.ui.notify("The goal is complete. Use /goal edit to change it, or set a new one.", "info");
 					if (goal.tokenBudget && goal.tokensUsed >= goal.tokenBudget) {
 						return ctx.ui.notify("The token budget is spent. Raise it with /goal budget <tokens> or remove it with /goal budget off.", "warning");

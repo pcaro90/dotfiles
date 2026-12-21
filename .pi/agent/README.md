@@ -44,7 +44,7 @@ tests stay in the repository and keep being checked.
 
 | Contract | From → to | Without the other side |
 | --- | --- | --- |
-| `pi.events` `environment:tasks` `{ running }` | environment → goal waits instead of continuing | goal never waits |
+| `pi.events` `environment:tasks` `{ running, stopped? }` | environment → goal waits instead of continuing, and continues when the user stops the last task | goal never waits |
 | `pi.events` `autoresume:cancel` | goal (pause, clear, manual resume) → codex-usage drops a pending resume | nobody listens |
 | Custom message `auto-resume` | codex-usage → goal reactivates a failed goal | `/goal resume` by hand |
 | Footer status keys `aa-codex-usage`, `goal` | codex-usage, goal → footer's usage and pinned slots | empty slot |

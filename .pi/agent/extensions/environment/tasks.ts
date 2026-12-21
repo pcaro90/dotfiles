@@ -9,7 +9,10 @@ import { guardedScript, shellQuote as q } from "./process.js";
 
 export const TASK_MESSAGE = "environment-task";
 export const TASK_TOOLS = ["bash_background", "task_stop"];
-/** pi.events channel with `{ running }` whenever the running set changes (goal waits on it). */
+/**
+ * pi.events channel with `{ running }` whenever the running set changes (goal waits on it), plus
+ * `stopped: true` when a task was stopped, which sends no exit message.
+ */
 export const TASKS_EVENT = "environment:tasks";
 const MAX_TASKS = 8, TAIL_LINES = 20, TAIL_BYTES = 4000, HARD_STOP_MS = 10_000;
 
@@ -64,14 +67,14 @@ export function registerTasks(pi: ExtensionAPI, host: TaskHost): Tasks {
 	const tasks = new Map<string, Task>();
 	let generation = 0;
 	const key = () => [...tasks.keys()].sort().join(",");
-	const changed = () => { host.changed(); pi.events.emit(TASKS_EVENT, { running: tasks.size }); };
+	const changed = (stopped = false) => { host.changed(); pi.events.emit(TASKS_EVENT, { running: tasks.size, ...(stopped ? { stopped } : {}) }); };
 	const describe = (t: Task) => `${t.id} (${short(t.command)}; ${duration(Date.now() - t.started)}; log ${t.log} on ${t.target})`;
 	const running = () => tasks.size ? `Running background tasks: ${[...tasks.values()].map(describe).join("; ")}.` : "No background tasks are running.";
 
 	const finish = (task: Task, { code, output }: Outcome, taskGeneration: number) => {
 		tasks.delete(task.id);
 		if (taskGeneration !== generation) return;
-		changed();
+		changed(task.stopped);
 		if (task.stopped) return;
 		const elapsed = duration(Date.now() - task.started);
 		const tail = code === null ? "" : output.trimEnd() ? `\nLast output:\n${output.trimEnd()}` : "\nNo output.";

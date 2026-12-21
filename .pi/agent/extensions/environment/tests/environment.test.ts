@@ -841,7 +841,7 @@ setInterval(() => {}, 1000);\n`);
 		expect(h.statuses.at(-1)[1]).not.toContain("⏵");
 		expect((await announce()).content).toBe("No background tasks are running.");
 		expect(taskMessages(h)).toEqual([]);
-		expect(h.events).toEqual([{ name: TASKS_EVENT, data: { running: 1 } }, { name: TASKS_EVENT, data: { running: 0 } }]);
+		expect(h.events).toEqual([{ name: TASKS_EVENT, data: { running: 1 } }, { name: TASKS_EVENT, data: { running: 0, stopped: true } }]);
 	}, 20000);
 	test("codemode scripts start and stop tasks with structured results", async () => {
 		const h = await loaded();

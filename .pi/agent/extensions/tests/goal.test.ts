@@ -165,6 +165,38 @@ test("runs without tools wait for running background tasks instead of continuing
 	expect((await app.boundary())?.continue).toBe(true);
 });
 
+test("stopping the last task a goal waits for continues it; an exit leaves that to its message", async () => {
+	const waitingGoal = async () => {
+		const app = await active();
+		app.events.emit("environment:tasks", { running: 2 });
+		await app.reply(false);
+		expect((await app.boundary())?.continue).not.toBe(true);
+		await app.settled();
+		app.sent.length = 0;
+		return app;
+	};
+	const stopped = await waitingGoal();
+	stopped.events.emit("environment:tasks", { running: 1, stopped: true });
+	expect(stopped.sent).toHaveLength(0);
+	stopped.events.emit("environment:tasks", { running: 0, stopped: true });
+	expect(stopped.sent.map((s) => s.message.details.kind)).toEqual(["continue"]);
+
+	const exited = await waitingGoal();
+	exited.events.emit("environment:tasks", { running: 0 });
+	expect(exited.sent).toHaveLength(0);
+});
+
+test("/goal resume continues an active goal that sits idle, but not one that is running", async () => {
+	const app = await active();
+	app.sent.length = 0;
+	await app.command("resume");
+	await app.settled();
+	expect(app.sent).toHaveLength(0);
+	await app.emit("session_start"); // reload: the goal is restored as active and nothing runs
+	await app.command("resume");
+	expect(app.sent.map((s) => s.message.details.kind)).toEqual(["continue"]);
+});
+
 test("token budget exhaustion stops continuation", async () => {
 	const app = await active();
 	await app.command("budget 20");
