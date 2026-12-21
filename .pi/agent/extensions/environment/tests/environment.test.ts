@@ -44,6 +44,7 @@ function fakePi(flags: Record<string, any> = {}, entries: any[] = []) {
 		sendMessage: (message: any, options: any) => messages.push({ message, options }),
 		getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; },
 		getAllTools: () => [...tools.values()].map((t) => ({ ...t })),
+		getPendingNamespaces: () => [],
 		events: { emit: (name: string, data: unknown) => events.push({ name, data }), on() {} },
 	};
 	const ctx: any = {
