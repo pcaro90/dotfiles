@@ -2,6 +2,9 @@
   "layouts": {
     "main": {
       "sidebar_button": "rail"
+    },
+    "main-hc": {
+      "sidebar_button": "rail"
     }
   },
   "zoom": 1,
