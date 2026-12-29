@@ -1,11 +1,16 @@
-format = '$shell$hostname$directory$fill$all$line_break$character'
+format = '${env_var.HC_TERMINAL_ID}$shell$hostname$directory$fill$all$line_break$character'
 
 [shell]
 format = '$indicator'
-fish_indicator = '\[[󰈺 ]($style)\]'
-zsh_indicator = ''
+fish_indicator = ''
+zsh_indicator = '\[[Z]($style)\]'
 style = 'cyan bold'
 disabled = false
+
+# Shell running inside herdr-core
+[env_var.HC_TERMINAL_ID]
+format = '\[[🐑]($style)\]'
+style = 'cyan bold'
 
 [cmd_duration]
 format = '\[[⏱ $duration]($style)\]'
