@@ -21,7 +21,11 @@
   "telemetry": false,
   "minimum_contrast": 1,
   "appearance": "dark",
+{% if yadm.hostname == "lemongrab" %}
+  "font_size": 16,
+{% else %}
   "font_size": 13.3,
+{% endif %}
   "theme": {
     "light": "paper",
     "dark": "tokyo-night-moon"
