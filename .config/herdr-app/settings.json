@@ -1,0 +1,26 @@
+{
+  "layouts": {
+    "main": {
+      "sidebar_button": "rail"
+    }
+  },
+  "zoom": 1,
+  "sounds": {
+    "enabled": true
+  },
+  "font": "Hurmit Nerd Font",
+  "font_weight": 400,
+  "font_ligatures": false,
+  "terminal_rtl": false,
+  "terminal_line_height": 1,
+  "terminal_cell_width": 1,
+  "terminal_scroll_speed": 1,
+  "telemetry": false,
+  "minimum_contrast": 1,
+  "appearance": "dark",
+  "font_size": 13.3,
+  "theme": {
+    "light": "paper",
+    "dark": "tokyo-night-moon"
+  }
+}
