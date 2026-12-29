@@ -10,7 +10,7 @@ disabled = false
 # Shell running inside herdr-core
 [env_var.HC_TERMINAL_ID]
 format = '\[[🐑]($style)\]'
-style = 'cyan bold'
+style = 'bold'
 
 [cmd_duration]
 format = '\[[⏱ $duration]($style)\]'
