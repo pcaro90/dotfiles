@@ -1,5 +1,9 @@
 [main]
+{% if yadm.hostname == "lemongrab" %}
+font=Hurmit Nerd Font:size=12
+{% else %}
 font=Hurmit Nerd Font:size=10
+{% endif %}
 shell=/usr/bin/fish
 
 [bell]
